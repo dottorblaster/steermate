@@ -1,0 +1,97 @@
+# Security
+
+Steermate controls a coding agent that may read files, modify repositories, and execute commands on the host. Control of a Pi session is treated as privileged access.
+
+## Threat model
+
+### Assets
+
+- Pi conversation history and tool output.
+- Ability to send prompts, steering messages, follow-ups, and aborts.
+- Host files and processes reachable through Pi's tools.
+- Authentication material and daemon configuration.
+- Local Pi credentials and model provider keys. Steermate must never expose these.
+
+### Adversaries
+
+- Unauthenticated clients on the local network.
+- Malicious web pages attempting cross-site WebSocket hijacking.
+- Other local OS users.
+- Malicious or compromised browser extensions.
+- Accidental exposure through reverse proxies or port forwarding.
+- Untrusted tool output rendered in the browser.
+
+### Trust boundaries
+
+- The Pi process trusts the installed Steermate extension.
+- The extension and daemon trust the local OS user boundary, but still validate every message.
+- Browsers are untrusted until authenticated.
+- Tool output is untrusted content, never executable markup.
+
+## Secure defaults
+
+- Bind HTTP and WebSocket listeners to loopback only by default.
+- Sharing is explicit opt-in per session. Installing the package never enables sharing.
+- No public internet exposure by default.
+- No anonymous access to session metadata, events, or commands.
+- No implicit terminal, filesystem, model-provider, or extension-confirmation endpoints.
+- Refuse to start with invalid or insecure configuration rather than silently downgrading.
+- Reject invalid Origin headers and cross-site WebSocket upgrade attempts.
+- Use restrictive permissions on runtime directories and Unix sockets: directory `0700`, socket `0600`, owned by the current OS user.
+- Generate authentication material with a cryptographically secure random source.
+- Do not log secrets, model credentials, or complete conversation payloads by default.
+
+## Authentication and authorization
+
+- Browser clients authenticate before receiving any live session data.
+- Prefer secure, HTTP-only, SameSite cookies over long-lived credentials in `localStorage`.
+- Cookies use `Secure` when served over HTTPS, and the deployment mode documents when HTTP loopback is acceptable.
+- Every subscription and command is authorized independently.
+- Read-only access can list and observe sessions but cannot prompt, steer, follow up, or abort.
+- Interactive access is granted explicitly and can be revoked.
+- Provide an explicit way to revoke browser access and disable sharing for a session.
+- Session identifiers are not secrets. Authorization must not rely on knowing an `instanceId` or `sessionId`.
+- Rate-limit authentication attempts and command traffic.
+
+## Transport and browser security
+
+- Serve the web app and browser API from the same origin.
+- Validate WebSocket `Origin` against an explicit allowlist derived from configuration.
+- Validate every incoming frame with Zod before acting.
+- Enforce maximum frame size, connection count, subscription count, and command rate limits.
+- Disconnect slow consumers rather than buffering without bound.
+- Render Markdown with raw HTML disabled and sanitize the result.
+- Never evaluate tool output as JavaScript, HTML, or shell commands.
+- Do not cache sensitive conversations in a service worker. PWA assets may be cached later, but not session payloads.
+- Apply a restrictive Content Security Policy when serving the SPA.
+
+## Remote access
+
+The MVP does not implement a hosted relay, NAT traversal, or public reverse tunneling. Users who need remote access should place the daemon behind an authenticated private network such as Tailscale Serve or an equivalent reverse proxy with TLS and access control.
+
+Documentation must make clear that binding to a non-loopback address without an authenticated proxy is unsafe.
+
+## Pi boundaries
+
+- Do not simulate terminal keystrokes.
+- Do not bypass Pi tool confirmations, permission gates, or extension dialogs.
+- Do not expose Pi's model credentials to the browser.
+- Do not create Pi sessions or manage agent lifecycles.
+- If Pi is waiting on a local interactive prompt, show that state. Remote resolution is unsupported unless Pi exposes a documented public API.
+
+## Operations
+
+- Runtime state lives in an XDG-compatible per-user runtime directory, separate from persistent configuration.
+- Startup locks and socket files must be race-safe and recoverable after crashes.
+- Daemon shutdown must not terminate Pi processes.
+- Logs are structured, bounded, and redact secrets and conversation content.
+- Uninstall and access-revocation behavior must be documented and tested.
+
+## Open items for later phases
+
+- Concrete cookie names, token lifetime, and revocation storage.
+- Exact origin allowlist rules for loopback and Tailscale deployments.
+- Content Security Policy and Markdown sanitizer selection.
+- Socket ownership checks and OS-specific runtime fallbacks.
+- Idle-shutdown policy and its interaction with open browser subscriptions.
+- Threat model review after browser authentication is implemented.
