@@ -1,129 +1,327 @@
 # Protocol
 
-The protocol is shared by the extension, daemon, and web client. It is transport-independent, JSON-based, and validated at runtime.
+The protocol is shared by the extension, daemon, and web client. It is transport-independent, JSON-based, and validated at runtime with Zod.
 
 ## Status
 
-Phase 0 defines only the protocol identity and current version in `@steermate/protocol`:
+Phase 1 implements the extension-to-daemon transport:
 
-- `PROTOCOL_NAME = "steermate"`
-- `PROTOCOL_VERSION = 1`
-- `ProtocolVersionSchema`
-- `isSupportedProtocolVersion(version)`
+- Major/minor protocol version negotiation.
+- Handshake request and response messages.
+- Request, response, event, and protocol-error envelopes.
+- Extension and future browser command contracts.
+- Session identity and metadata schemas.
+- Structured wire errors.
+- Bounded NDJSON framing.
+- Unix socket server and client transports.
 
-Envelopes, commands, events, snapshots, and errors are scheduled for Phase 1. This document records the intended contract so later implementations share one design.
+The session registry, daemon lifecycle management, browser WebSocket transport, authentication, event replay, and actual Pi command execution remain later phases. Snapshot contracts currently carry session metadata and a sequence watermark; conversation entry payloads will be added when the verified Pi event mapping is implemented.
 
 ## Version negotiation
 
-Every connection begins with a versioned handshake before application messages:
-
-1. Client sends its protocol name and version plus transport role (`extension` or `browser`).
-2. Daemon validates the payload with Zod.
-3. Daemon accepts a supported version or rejects the connection with a structured error.
-4. Only then are registration, subscription, or command messages accepted.
-
-The protocol version is independent of the npm package version. Backward-compatible additions are preferred over renumbering. Incompatible changes require a protocol version increase and a documented compatibility window.
-
-## Framing
-
-- Extension to daemon: Unix domain socket, newline-delimited JSON (`\n`).
-- Browser to daemon: WebSocket text frames carrying one JSON message each.
-- Enforce a maximum message size before parsing.
-- Handle partial reads, multiple messages per read, malformed JSON, unknown message types, and slow consumers.
-- Close connections that exceed size or rate limits with a structured error when possible.
-
-## Envelope shape
-
-All application messages are discriminated unions. Planned common fields:
+The protocol identity is `steermate`. The current version is `1.0`.
 
 ```typescript
-interface RequestEnvelope<T> {
-  type: "request";
-  requestId: string;
-  timestamp: number;
-  command: T;
-}
-
-interface ResponseEnvelope<T> {
-  type: "response";
-  requestId: string;
-  timestamp: number;
-  result: T;
-}
-
-interface EventEnvelope<T> {
-  instanceId: string;
-  sessionId: string;
-  generation: number;
-  sequence: number;
-  timestamp: number;
-  event: T;
+interface ProtocolVersion {
+  major: number;
+  minor: number;
 }
 ```
 
-Request identifiers are unique per client connection. Responses reference the originating request. Events are scoped to a live instance and session generation.
+Every connection begins with a handshake before any application message:
 
-## Browser commands
+1. The client sends its role, protocol name, and version.
+2. The server validates the message shape and protocol name.
+3. The server accepts the same major version when the client minor is less than or equal to the server minor.
+4. The server responds with its selected version, role, and connection ID.
+5. Application messages are accepted only after a successful handshake.
 
-- `sessions.list`
-- `session.subscribe`
-- `session.unsubscribe`
-- `session.snapshot`
-- `session.prompt`
-- `session.steer`
-- `session.followUp`
-- `session.abort`
+Different major versions, a newer client minor, duplicate handshakes, and non-extension roles on the extension IPC socket are rejected with a structured `protocol_error`, after which the server closes the connection.
 
-## Extension commands and messages
+The protocol version is independent of the npm package version. Backward-compatible additions should normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-- `extension.register`
-- `extension.unregister`
-- `extension.heartbeat`
-- `extension.snapshot`
-- `extension.event`
-- `extension.commandResult`
+## Wire format
 
-## Command result states
+### Framing
 
-Commands distinguish:
+- Newline-delimited JSON over a Unix domain socket.
+- One UTF-8 JSON value per frame, terminated by `\n`.
+- `\r\n` is accepted; a trailing carriage return is ignored.
+- Empty and whitespace-only frames are ignored.
+- The encoder always emits `\n` and validates the configured frame limit.
+- The decoder buffers raw bytes, so multibyte UTF-8 characters may be split across socket chunks without corruption.
+- Partial frames, multiple frames per chunk, and frames ending exactly at a chunk boundary are supported.
+- Incomplete trailing data at connection close is a framing error.
 
-- received
-- accepted
-- queued
-- delivered
-- rejected
-- failed
+Default limits:
 
-Steermate claims only states the underlying Pi API can substantiate. Pi 1.8.0's `sendUserMessage()` returns `void`, so an accepted call cannot by itself prove model delivery. The initial implementation should report acceptance and queueing, and reserve `delivered` for cases with observable evidence.
+| Limit                  | Default | Purpose                              |
+| ---------------------- | ------: | ------------------------------------ |
+| Maximum frame          |   4 MiB | One JSON message                     |
+| Maximum buffered input |   8 MiB | Unterminated NDJSON data             |
+| Maximum outbound queue |   8 MiB | Slow consumers                       |
+| Handshake timeout      |     5 s | Server and client                    |
+| Request timeout        |     5 s | Client default, per-request override |
 
-## Event model
+Limits are configurable on both transports. Oversized frames, excessive buffered input, invalid UTF-8, invalid JSON, and incomplete frames produce structured errors. Framing errors close the connection. Invalid application messages after a successful handshake are reported with `protocol_error` without necessarily closing the connection.
 
-Pi events are mapped into stable Steermate event types rather than forwarded as arbitrary objects. Planned categories include:
+### Backpressure
 
-- Session lifecycle and metadata changes.
-- Agent started, settled, aborted, and errored.
-- User, assistant, and tool-result message start, update, and completion.
-- Tool execution start, update, and completion.
-- Model and thinking-level changes.
-- Pending local UI interaction.
-- Conversation branch and generation changes.
+Each connection has a bounded outbound write queue. When a peer cannot keep up and the queue would exceed its limit, the connection is closed and `outbound_queue_overflow` is reported locally. Application messages are never appended to an unbounded queue. Protocol error messages use their own small encoding path so an oversized frame can still be reported when the configured frame limit is very small.
 
-Large or unsafe payloads are truncated at a documented limit. Unsupported Pi events are omitted rather than serialized loosely.
+## Envelopes
 
-## Synchronization
+All messages are JSON objects with an explicit `type` discriminant.
 
-- Each session has a bounded ring buffer of recent events.
-- A snapshot includes the sequence watermark corresponding to its state.
-- Subscription establishes the live stream from that watermark, avoiding snapshot/subscribe races.
-- On reconnect, clients resume after their last observed sequence when the buffer still contains it.
-- Otherwise the daemon sends a fresh snapshot and the client resets its projection.
-- A generation change forces full client reset.
-- Buffers and queues are bounded. No unbounded replay or offline command queue exists.
+### Handshake request
 
-## Validation and errors
+```json
+{
+  "type": "handshake",
+  "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
+  "timestamp": 1700000000000,
+  "protocol": "steermate",
+  "version": { "major": 1, "minor": 0 },
+  "role": "extension",
+  "client": { "name": "steermate-extension", "version": "0.1.0" }
+}
+```
 
-- Every incoming message passes runtime schema validation before use.
-- Unknown or malformed messages produce structured errors and do not mutate registry state.
-- Stale `instanceId`, `sessionId`, or `generation` targets are rejected.
-- State-changing requests are never replayed automatically after reconnect.
-- Request identifiers and a bounded deduplication window prevent duplicate prompts from retries.
+### Handshake response
+
+```json
+{
+  "type": "handshake_response",
+  "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
+  "timestamp": 1700000000000,
+  "protocol": "steermate",
+  "version": { "major": 1, "minor": 0 },
+  "role": "extension",
+  "connectionId": "af7d3c77-1a8b-4eb6-ab77-04e6f64d7a86"
+}
+```
+
+### Request
+
+```json
+{
+  "type": "request",
+  "requestId": "e0e38c1a-0f50-48d2-a228-4bf72d71a2d8",
+  "timestamp": 1700000000000,
+  "command": {
+    "type": "extension.register",
+    "payload": {
+      "session": {
+        "instanceId": "instance-1",
+        "sessionId": "session-1",
+        "generation": 0,
+        "pid": 1234,
+        "cwd": "/home/user/project",
+        "state": "idle",
+        "startedAt": 1700000000000,
+        "lastActivityAt": 1700000000000
+      }
+    }
+  }
+}
+```
+
+### Successful response
+
+```json
+{
+  "type": "response",
+  "requestId": "e0e38c1a-0f50-48d2-a228-4bf72d71a2d8",
+  "timestamp": 1700000000000,
+  "ok": true,
+  "result": {
+    "accepted": true,
+    "connectionId": "af7d3c77-1a8b-4eb6-ab77-04e6f64d7a86"
+  }
+}
+```
+
+### Failed response
+
+```json
+{
+  "type": "response",
+  "requestId": "e0e38c1a-0f50-48d2-a228-4bf72d71a2d8",
+  "timestamp": 1700000000000,
+  "ok": false,
+  "error": {
+    "code": "invalid_session_identity",
+    "message": "Unknown session"
+  }
+}
+```
+
+### Event
+
+```json
+{
+  "type": "event",
+  "instanceId": "instance-1",
+  "sessionId": "session-1",
+  "generation": 0,
+  "sequence": 1,
+  "timestamp": 1700000000000,
+  "event": {
+    "type": "session.notice",
+    "level": "info",
+    "message": "registration accepted"
+  }
+}
+```
+
+Event sequences are non-negative integers scoped to a session generation. Phase 1 reserves the field; buffering and replay belong to later phases.
+
+### Protocol error
+
+```json
+{
+  "type": "protocol_error",
+  "timestamp": 1700000000000,
+  "requestId": "e0e38c1a-0f50-48d2-a228-4bf72d71a2d8",
+  "error": {
+    "code": "unknown_command",
+    "message": "Unknown command type: extension.unknown"
+  }
+}
+```
+
+`requestId` is included when the offending message contained a valid request identifier.
+
+## Request correlation
+
+- Request IDs are unique per connection, generated as UUIDs by the client.
+- Multiple requests may be outstanding simultaneously.
+- Responses are matched by `requestId` and may arrive out of order.
+- Each request has a bounded timeout; a timed-out request rejects with `request_timeout`.
+- A response for an already-settled or unknown request does not mutate pending state and is reported locally as an invalid message.
+- Closing or losing the connection rejects all outstanding requests with `connection_closed`.
+- The client does not replay state-changing requests after reconnection.
+
+A successful response means the daemon accepted the command and a handler produced a valid result. For future Pi commands, this must not be treated as proof that Pi executed the command. The command status model distinguishes `received`, `accepted`, `queued`, `delivered`, `rejected`, and `failed`; `delivered` must only be used with real evidence.
+
+## Commands
+
+### Extension commands
+
+| Command                   | Request payload                        | Result                             |
+| ------------------------- | -------------------------------------- | ---------------------------------- |
+| `extension.register`      | `{ session: SessionInfo }`             | `{ accepted: true, connectionId }` |
+| `extension.unregister`    | `{ target: SessionIdentity }`          | `{ accepted: true }`               |
+| `extension.heartbeat`     | `{ target, observedAt }`               | `{ receivedAt }`                   |
+| `extension.snapshot`      | `{ target }`                           | `{ snapshot: SessionSnapshot }`    |
+| `extension.event`         | `{ event: EventEnvelope }`             | `{ accepted: true }`               |
+| `extension.commandResult` | `{ commandRequestId, status, error? }` | `{ acknowledged: true }`           |
+
+Bare `event` envelopes are the normal live event path. `extension.event` provides an acknowledged request wrapper for cases that require correlation.
+
+### Browser-facing commands
+
+These contracts are defined for later browser transport but are not handled by the Phase 1 IPC server.
+
+| Command               | Request payload              | Result                         |
+| --------------------- | ---------------------------- | ------------------------------ |
+| `sessions.list`       | `{}`                         | `{ sessions: SessionInfo[] }`  |
+| `session.subscribe`   | `{ target, afterSequence? }` | `{ subscriptionId, snapshot }` |
+| `session.unsubscribe` | `{ subscriptionId }`         | `{ unsubscribed: true }`       |
+| `session.snapshot`    | `{ target }`                 | `{ snapshot }`                 |
+| `session.prompt`      | `{ target, message }`        | `CommandExecutionResult`       |
+| `session.steer`       | `{ target, message }`        | `CommandExecutionResult`       |
+| `session.followUp`    | `{ target, message }`        | `CommandExecutionResult`       |
+| `session.abort`       | `{ target }`                 | `CommandExecutionResult`       |
+
+Prompts are limited to 64,000 characters. Targets always include `instanceId`, `sessionId`, and the expected `generation`.
+
+### Snapshot shape
+
+```typescript
+interface SessionSnapshot {
+  session: SessionInfo;
+  sequenceWatermark: number;
+  capturedAt: number;
+}
+```
+
+Conversation entries will be added once Pi message mapping is verified.
+
+## Events
+
+Phase 1 defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
+
+- `session.state_changed`: `{ state: "idle" | "running" | "waiting" | "disconnected" }`
+- `session.info_changed`: `{ name?, model? }`
+- `session.notice`: `{ level: "info" | "warning" | "error", message }`
+
+Additional agent, message, and tool events will be added after verifying their Pi semantics.
+
+## Structured errors
+
+Wire error codes:
+
+- `invalid_message`
+- `invalid_handshake`
+- `unsupported_protocol_version`
+- `invalid_json`
+- `invalid_encoding`
+- `message_too_large`
+- `buffer_limit_exceeded`
+- `incomplete_frame`
+- `unknown_command`
+- `invalid_session_identity`
+- `request_timeout`
+- `connection_closed`
+- `connection_failed`
+- `outbound_queue_overflow`
+- `internal_error`
+
+Wire errors contain only a stable code and a short, safe message. Stack traces, filesystem details, environment values, and underlying Node.js errors remain local. Unexpected handler failures are returned as `internal_error` with a generic message.
+
+## Transport APIs
+
+### Daemon
+
+```typescript
+const server = new IpcServer({
+  socketPath,
+  onRequest: async (command, context) => {
+    return handleCommand(command, context);
+  },
+  onEvent: (event, connectionId) => {
+    observe(event, connectionId);
+  },
+});
+
+await server.start();
+server.sendEvent(connectionId, event);
+server.broadcastEvent(event);
+await server.close();
+```
+
+### Extension transport
+
+```typescript
+const client = new IpcClient({ socketPath, requestTimeoutMs: 5000 });
+
+await client.connect();
+
+const response = await client.request({
+  type: "extension.register",
+  payload: { session },
+});
+
+const unsubscribe = client.onEvent((event) => {
+  observe(event);
+});
+
+client.sendEvent(event);
+
+await client.close();
+```
+
+`sendEvent()` is fire-and-forget and does not wait for an acknowledgment. Use the `extension.event` request when an acknowledged event submission is required.
+
+The transport code is independent of Pi's extension runtime and can be tested without a running Pi process.

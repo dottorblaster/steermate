@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION } from "@steermate/protocol";
+import { formatProtocolVersion, PROTOCOL_VERSION } from "@steermate/protocol/version";
 
 export function App() {
   return (
@@ -11,7 +11,9 @@ export function App() {
           Monitor and steer native Pi coding agent sessions from your phone or desktop without
           interrupting your terminal workflow.
         </p>
-        <p className="landing__status">Early development · Protocol v{PROTOCOL_VERSION}</p>
+        <p className="landing__status">
+          Early development · Protocol v{formatProtocolVersion(PROTOCOL_VERSION)}
+        </p>
       </section>
     </main>
   );

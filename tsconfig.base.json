@@ -21,7 +21,8 @@
     "sourceMap": true,
     "baseUrl": ".",
     "paths": {
-      "@steermate/protocol": ["./packages/protocol/src/index.ts"]
+      "@steermate/protocol": ["./packages/protocol/src/index.ts"],
+      "@steermate/protocol/version": ["./packages/protocol/src/version.ts"]
     }
   }
 }

@@ -8,9 +8,9 @@ Steermate is not a coding agent, IDE, terminal emulator, or orchestration platfo
 
 ## Status
 
-Phase 0 (repository scaffolding) is complete. The application is not usable yet. See [ROADMAP.md](./ROADMAP.md) for the implementation plan.
+Phase 1 (shared protocol and IPC) is complete, following Phase 0 repository scaffolding. The repository now contains a validated, versioned IPC protocol and a working Unix socket server/client that can exchange requests and events between independent Node.js processes.
 
-The repository currently contains a pnpm workspace with strict TypeScript, a minimal protocol package, Pi extension and daemon entry points, and a Vite/React landing screen.
+The application is not usable as a remote companion yet. Pi lifecycle integration, daemon startup and locking, session registration, browser transport, authentication, and the interactive web UI remain future phases. See [ROADMAP.md](./ROADMAP.md).
 
 ## Requirements
 
@@ -28,9 +28,10 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm check          # formatting, linting, type checking, tests, and builds
+pnpm demo:ipc       # builds and runs the two-process IPC demonstration
 ```
 
-Pi itself is not required for the standard checks.
+Pi itself is not required for the standard checks or the IPC demonstration.
 
 ## Repository layout
 
@@ -41,8 +42,11 @@ packages/
   protocol/    Shared Zod contracts and protocol versioning
   web/         Mobile-first React single-page application
 docs/          Architecture, protocol, and security documentation
-tests/         Integration and browser end-to-end tests (later phases)
+tests/         Real-socket integration tests; browser end-to-end tests later
+scripts/       Development demonstrations using built packages
 ```
+
+The current IPC demonstration starts a temporary daemon-side server and a separate client process, performs a version handshake, registers a test session, receives a server-originated event, and shuts both processes down.
 
 ## Documentation
 

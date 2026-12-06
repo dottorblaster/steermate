@@ -15,9 +15,10 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck && tsc -p tests/integration/tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "demo:ipc": "pnpm build && node scripts/ipc-demo.mjs",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {

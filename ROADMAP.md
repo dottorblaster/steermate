@@ -29,17 +29,21 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 1 — Shared protocol and IPC
 
-- [ ] Define versioned protocol envelopes.
-- [ ] Define command and event schemas.
-- [ ] Define runtime session identities.
-- [ ] Implement protocol validation.
-- [ ] Implement request correlation.
-- [ ] Implement IPC framing and parsing.
-- [ ] Implement Unix socket server.
-- [ ] Implement Unix socket client.
-- [ ] Implement version negotiation.
-- [ ] Add malformed-message and framing tests.
-- [ ] Add connection and disconnection integration tests.
+- [x] Define versioned protocol envelopes.
+- [x] Define command and event schemas.
+- [x] Define runtime session identities.
+- [x] Implement protocol validation.
+- [x] Implement request correlation.
+- [x] Implement IPC framing and parsing.
+- [x] Implement Unix socket server.
+- [x] Implement Unix socket client.
+- [x] Implement version negotiation.
+- [x] Add malformed-message and framing tests.
+- [x] Add connection and disconnection integration tests.
+- [x] Define structured wire errors with safe local diagnostics.
+- [x] Bound frame sizes, buffered input, and outbound write queues.
+- [x] Add a cross-process IPC demonstration.
+- [x] Document the implemented wire format, limits, and error behavior.
 
 ## Phase 2 — Daemon lifecycle and session registry
 
@@ -143,3 +147,13 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Verified a clean `pnpm install --frozen-lockfile` and the full `pnpm check` pipeline. The Vite development server served the landing screen over IPv6 loopback.
 - The npm name `steermate` appeared unclaimed on 2026-12-06; recheck before release.
 - No application networking, daemon spawning, authentication, or remote command handling exists yet.
+
+### 2026-12-06 — Phase 1
+
+- Implemented protocol `1.0` major/minor negotiation, handshake envelopes, request/response/event/protocol-error envelopes, command contracts, session identities, and structured wire errors.
+- Implemented bounded NDJSON framing with explicit frame, buffer, and outbound queue limits.
+- Implemented the Unix socket server with per-connection handshake state, validation, command dispatch, correlated responses, server-originated events, and graceful cleanup.
+- Implemented the reusable IPC client with concurrent request correlation, per-request timeouts, event subscriptions, disconnect handling, and deterministic closure.
+- Added 70 passing tests across protocol, framing, write-queue, and real Unix socket integration suites.
+- Verified the cross-process demo: two independent Node.js processes completed a handshake, registration request/response, server event, and clean exit.
+- No daemon lifecycle management, session registry, Pi lifecycle integration, browser transport, authentication, or remote command execution exists yet.

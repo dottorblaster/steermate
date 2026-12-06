@@ -43,8 +43,18 @@ The extension must not create agent loops, own conversation state, or block Pi e
 ### Protocol
 
 - Shared Zod schemas and inferred TypeScript types.
-- Versioned handshake and discriminated message unions.
+- Major/minor version negotiation and discriminated envelope unions.
+- Session identities, extension/browser command contracts, stable event bodies, and structured wire errors.
+- Reusable NDJSON framing and a bounded outbound write queue.
 - No dependency on React, Node networking, or Pi runtime modules.
+
+### IPC transport
+
+- `@steermate/daemon` owns the Unix socket listener, connection state, handshake validation, command dispatch, response correlation, and server-originated events.
+- `@steermate/extension` owns the reusable `IpcClient`: connection establishment, handshake, request correlation, per-request timeouts, event subscriptions, and disconnect handling.
+- Both transports use the protocol package for framing, validation, error types, and limits.
+- Each connection is bounded by maximum frame size, maximum buffered input, and a maximum outbound queue. Slow consumers are disconnected rather than buffered without limit.
+- Phase 1 does not implement daemon lifecycle management, a session registry, reconnection loops, or browser transport.
 
 ### Web application
 
@@ -120,11 +130,23 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - Streaming and tool events include `message_start`, `message_update`, `message_end`, `tool_execution_start`, `tool_execution_update`, and `tool_execution_end`.
 - `ui_prompt_start` and `ui_prompt_end` expose that Pi is waiting on a blocking extension prompt, including prompt kind and optional title. No public API was found to answer another extension's prompt remotely. Remote resolution is therefore out of scope; the web UI will show a waiting state.
 
+## Phase 1 transport decisions
+
+- Protocol `1.0` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
+- IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
+- Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
+- Client request timeout defaults to 5 seconds and is overridable per request. Handshake timeout defaults to 5 seconds.
+- Closing or losing a connection rejects all outstanding requests with `connection_closed`.
+- Server command handlers return command-specific results that are validated by the protocol schemas before transmission. Handler exceptions become safe failed responses.
+- Bare event envelopes carry `instanceId`, `sessionId`, `generation`, `sequence`, and `timestamp`. Sequence enforcement and replay are deferred.
+- Snapshots currently contain session metadata, a sequence watermark, and a capture timestamp. Conversation entries will follow the verified Pi mapping in Phase 3.
+- The IPC socket is created with mode `0600`. The caller must provide a socket path in a protected directory, normally `0700`. Peer credentials are not separately verified in Phase 1; access relies on filesystem permissions.
+
 ## Provisional decisions
 
-- Protocol version 1 is a placeholder contract. Phase 1 defines envelopes, commands, events, and validation.
-- The extension package currently has a no-op factory. Pi integration begins in Phase 3.
-- The daemon package currently exports only its name and the default HTTP port. Networking begins in Phase 2.
+- The extension package still has a no-op Pi factory. The reusable IPC client exists, but Pi lifecycle integration begins in Phase 3.
+- The daemon package exports the IPC server and constants. Singleton startup, locking, stale socket recovery, and idle shutdown begin in Phase 2.
 - Logging, lock implementation, and idle-shutdown policy are deferred until their phases.
 - Authentication will use secure cookies by default; long-lived browser credentials must not be stored in local storage.
 - The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.

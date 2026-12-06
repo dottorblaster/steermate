@@ -41,6 +41,18 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Generate authentication material with a cryptographically secure random source.
 - Do not log secrets, model credentials, or complete conversation payloads by default.
 
+## Unix socket IPC
+
+- The IPC server accepts an explicit socket path and creates the Unix socket with mode `0600`.
+- The server does not create the parent directory. The caller must place the socket in a directory owned by the current user with mode `0700`, never in a shared writable directory.
+- Phase 1 binds no TCP or HTTP port. No browser listener exists yet.
+- Peer identity relies on Unix filesystem permissions. Peer credential checks such as Linux `SO_PEERCRED` are not implemented yet.
+- A stale socket file causes startup failure rather than being silently deleted or reused. Stale-path recovery belongs to Phase 2.
+- Graceful shutdown unlinks the socket path created by the server.
+- Incoming frames are limited to 4 MiB by default, buffered input to 8 MiB, and the outbound queue to 8 MiB. Exceeding a limit closes the connection; slow consumers are not buffered without bound.
+- Protocol errors expose only a stable error code and a short message. Node.js errors, stack traces, and filesystem details remain local.
+- Malformed JSON, invalid UTF-8, oversized frames, unknown commands, and invalid application messages are rejected without crashing the daemon process.
+
 ## Authentication and authorization
 
 - Browser clients authenticate before receiving any live session data.
@@ -92,6 +104,8 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Concrete cookie names, token lifetime, and revocation storage.
 - Exact origin allowlist rules for loopback and Tailscale deployments.
 - Content Security Policy and Markdown sanitizer selection.
-- Socket ownership checks and OS-specific runtime fallbacks.
+- Peer credential checks and socket ownership verification.
+- OS-specific runtime directory fallbacks and stale socket recovery.
 - Idle-shutdown policy and its interaction with open browser subscriptions.
+- Rate limiting for IPC clients and command traffic.
 - Threat model review after browser authentication is implemented.

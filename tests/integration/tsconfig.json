@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": "../..",
+    "paths": {
+      "@steermate/protocol": ["packages/protocol/src/index.ts"],
+      "@steermate/daemon": ["packages/daemon/src/index.ts"],
+      "@steermate/extension": ["packages/extension/src/index.ts"]
+    }
+  },
+  "include": ["."]
+}

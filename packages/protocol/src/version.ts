@@ -1,12 +1,26 @@
-import { z } from "zod";
-
 export const PROTOCOL_NAME = "steermate";
-export const PROTOCOL_VERSION = 1;
 
-export const ProtocolVersionSchema = z.literal(PROTOCOL_VERSION);
+export const PROTOCOL_VERSION_MAJOR = 1;
+export const PROTOCOL_VERSION_MINOR = 0;
 
-export type ProtocolVersion = z.infer<typeof ProtocolVersionSchema>;
+export interface ProtocolVersion {
+  major: number;
+  minor: number;
+}
 
-export function isSupportedProtocolVersion(version: number): version is ProtocolVersion {
-  return ProtocolVersionSchema.safeParse(version).success;
+export const PROTOCOL_VERSION: Readonly<ProtocolVersion> = {
+  major: PROTOCOL_VERSION_MAJOR,
+  minor: PROTOCOL_VERSION_MINOR,
+};
+
+export function formatProtocolVersion(version: ProtocolVersion): string {
+  return `${version.major}.${version.minor}`;
+}
+
+export function isCompatibleProtocolVersion(version: ProtocolVersion): boolean {
+  return version.major === PROTOCOL_VERSION.major && version.minor <= PROTOCOL_VERSION.minor;
+}
+
+export function isSupportedProtocolVersion(version: ProtocolVersion): boolean {
+  return isCompatibleProtocolVersion(version);
 }
