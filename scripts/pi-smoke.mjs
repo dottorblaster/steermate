@@ -5,9 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { WebSocket } from "ws";
+
+import { requestPairingCode } from "../packages/daemon/dist/cli/controlClient.js";
+
 const extensionEntry = fileURLToPath(
   new URL("../packages/extension/dist/index.js", import.meta.url),
 );
+const webRoot = fileURLToPath(new URL("../packages/web/dist", import.meta.url));
 
 class JsonLineReader {
   buffer = "";
@@ -125,8 +130,10 @@ async function waitFor(predicate, timeoutMs, label) {
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    if (await predicate()) {
-      return;
+    const value = await predicate();
+
+    if (value) {
+      return value;
     }
 
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -145,6 +152,116 @@ async function readLog(path) {
 
 function countOccurrences(content, value) {
   return (content.match(new RegExp(value, "g")) ?? []).length;
+}
+
+class BrowserSmokeClient {
+  messages = [];
+  waiters = [];
+
+  constructor(origin, cookie) {
+    this.origin = origin;
+    this.cookie = cookie;
+  }
+
+  async connect() {
+    const ws = new WebSocket(`${this.origin.replace(/^http/, "ws")}/ws`, {
+      headers: { Origin: this.origin, Cookie: this.cookie },
+    });
+    this.ws = ws;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Timed out opening browser WebSocket")),
+        3_000,
+      );
+      timer.unref();
+      ws.once("open", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      ws.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+    ws.on("message", (data) => this.deliver(JSON.parse(String(data))));
+    const requestId = `req-${randomUUID()}`;
+    this.send({
+      type: "handshake",
+      requestId,
+      timestamp: Date.now(),
+      protocol: "steermate",
+      version: { major: 1, minor: 3 },
+      role: "browser",
+      client: { name: "pi-browser-smoke" },
+    });
+    await this.next(
+      (message) => message.type === "handshake_response" && message.requestId === requestId,
+    );
+  }
+
+  async request(command, timeoutMs = 5_000) {
+    const requestId = `req-${randomUUID()}`;
+    this.send({ type: "request", requestId, timestamp: Date.now(), command });
+    return this.next(
+      (message) => message.type === "response" && message.requestId === requestId,
+      timeoutMs,
+    );
+  }
+
+  next(predicate, timeoutMs = 5_000) {
+    for (let index = 0; index < this.messages.length; index += 1) {
+      if (predicate(this.messages[index])) {
+        return Promise.resolve(this.messages.splice(index, 1)[0]);
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.waiters.findIndex((waiter) => waiter.timer === timer);
+        if (index >= 0) {
+          this.waiters.splice(index, 1);
+        }
+        reject(new Error("Timed out waiting for browser smoke message"));
+      }, timeoutMs);
+      timer.unref();
+      this.waiters.push({ predicate, resolve, reject, timer });
+    });
+  }
+
+  close() {
+    this.ws?.close();
+  }
+
+  send(message) {
+    this.ws.send(JSON.stringify(message));
+  }
+
+  deliver(message) {
+    const waiter = this.waiters.find((candidate) => candidate.predicate(message));
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      this.waiters.splice(this.waiters.indexOf(waiter), 1);
+      waiter.resolve(message);
+      return;
+    }
+    this.messages.push(message);
+  }
+}
+
+async function pairBrowser(baseUrl, code) {
+  const response = await fetch(`${baseUrl}/api/auth/pair`, {
+    method: "POST",
+    headers: { Origin: baseUrl, "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  if (response.status !== 200) {
+    throw new Error(`Browser pairing failed with ${response.status}: ${await response.text()}`);
+  }
+  const cookie = response.headers.get("set-cookie");
+  if (!cookie) {
+    throw new Error("Browser pairing did not set a cookie");
+  }
+  return cookie.split(";", 1)[0];
 }
 
 async function main() {
@@ -182,6 +299,8 @@ async function main() {
       env: {
         ...process.env,
         XDG_RUNTIME_DIR: runtimeRoot,
+        STEERMATE_HTTP_PORT: "0",
+        STEERMATE_WEB_ROOT: webRoot,
       },
     },
   );
@@ -245,6 +364,57 @@ async function main() {
       5_000,
       "real Pi registration and sharing",
     );
+
+    let browserPort;
+    let browserSnapshot = false;
+    let browserSubscription = false;
+    let browserClient;
+
+    try {
+      const entries = await waitFor(
+        async () => {
+          const log = await readLog(logPath);
+          const match = /"event":"browser\.started".*?"port":(\d+)/.exec(log);
+          return match ? Number(match[1]) : undefined;
+        },
+        10_000,
+        "real Pi browser server",
+      );
+      browserPort = entries;
+      const origin = `http://127.0.0.1:${browserPort}`;
+      const grant = await requestPairingCode({ socketPath });
+      const cookie = await pairBrowser(origin, grant.code);
+      browserClient = new BrowserSmokeClient(origin, cookie);
+      await browserClient.connect();
+      const list = await browserClient.request({ type: "sessions.list", payload: {} });
+      if (!list.ok || list.result.sessions.length !== 1) {
+        throw new Error("Browser did not discover the real Pi session");
+      }
+      const session = list.result.sessions[0];
+      const subscribed = await browserClient.request({
+        type: "session.subscribe",
+        payload: {
+          target: {
+            instanceId: session.instanceId,
+            sessionId: session.sessionId,
+            generation: session.generation,
+          },
+        },
+      });
+      if (!subscribed.ok || subscribed.result.mode !== "snapshot") {
+        throw new Error("Browser did not receive a real Pi snapshot");
+      }
+      if (
+        subscribed.result.snapshot.session.sessionId !== session.sessionId ||
+        subscribed.result.snapshot.session.instanceId !== session.instanceId
+      ) {
+        throw new Error("Browser snapshot identity did not match the real Pi session");
+      }
+      browserSnapshot = true;
+      browserSubscription = true;
+    } finally {
+      browserClient?.close();
+    }
 
     const firstDaemonPid = JSON.parse(await readFile(lockPath, "utf8")).pid;
     process.kill(firstDaemonPid, "SIGKILL");
@@ -381,6 +551,9 @@ async function main() {
         statusHandled: true,
         daemonStarted: true,
         registrationObserved: true,
+        browserPort,
+        browserSnapshot,
+        browserSubscription,
         daemonCrashRecoveryObserved: true,
         unshareObserved: true,
         sessionReplacementObserved: true,

@@ -33,6 +33,7 @@ function daemonConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig>
     heartbeatIntervalMs: 50,
     heartbeatTimeoutMs: 150,
     heartbeatSweepIntervalMs: 30,
+    browser: { enabled: false },
     ...overrides,
   });
 }

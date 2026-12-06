@@ -24,6 +24,12 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 - The protocol package stays independent of React, Node networking, and Pi runtime modules.
 - Distribution is one npm package (`steermate`) containing the extension, daemon, and compiled web assets.
 - Installing the package must not enable remote access or start background processes.
+- Browser access is authenticated and authorized separately from Pi sharing. Pairing is initiated only through the protected local Unix socket.
+- Browser discovery shows only shared sessions. Read and control are separate capabilities and both require a live shared registration.
+- Browser commands must use the existing daemon `routeCommand` path, never a parallel execution path.
+- The extension owns event sequence numbers. Snapshots carry a watermark taken at a synchronous snapshot checkpoint; daemon replay must never silently skip a gap.
+- Browser event buffers, replay ranges, request caches, outbound queues, frames, and connection counts are bounded. Slow consumers are disconnected.
+- Browser session tokens, pairing codes, CSRF tokens, and cookies must never be logged. Browser authentication is in-memory unless a future phase explicitly adds protected persistence.
 
 ## Implementation rules
 
@@ -42,7 +48,7 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 
 - Unit tests for schemas, parsing, registry, buffering, authorization, and identities.
 - Integration tests for IPC, multiple sessions, daemon startup/restart, and recovery.
-- Browser tests for authentication, rendering, steering, and reconnection.
+- Browser transport tests for authentication, authorization, session isolation, command routing, replay, snapshot synchronization, and reconnection. UI rendering tests belong to Phase 5.
 - Standard CI must not require model API credentials.
 - Keep the lockfile frozen in CI. Never publish, push, or create releases without approval.
 - Run `pnpm check` before handing off changes.
@@ -51,6 +57,6 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 
 - Verify Pi APIs and event names against the installed upstream version before use.
 - Current verified baseline: Pi 1.8.0, Node.js >=22.19.0.
-- Real RPC smoke tests must load the built extension, register `/steermate`, exercise enable/share/unshare, verify session replacement cleanup, and keep Pi operational. Do not require model credentials for CI.
+- Real RPC smoke tests must load the built extension, register `/steermate`, exercise enable/share/unshare, verify session replacement cleanup, and keep Pi operational. Where feasible, also verify authenticated browser discovery and snapshot subscription against a real Pi session. Do not require model credentials for CI.
 - Record compatibility findings and limitations in [docs/architecture.md](./docs/architecture.md).
 - Prefer documented public APIs such as the extension API, `SessionManager` reads, and RPC/SDK surfaces.

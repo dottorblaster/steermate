@@ -251,7 +251,7 @@ export class DaemonSupervisor {
   }
 
   sendEvent(event: SessionEvent): boolean {
-    if (!this.client || !this.sessionValue || !this.sharingValue.shared) {
+    if (!this.sessionValue || !this.sharingValue.shared) {
       return false;
     }
 
@@ -264,6 +264,10 @@ export class DaemonSupervisor {
     }
 
     this.sequenceValue += 1;
+
+    if (!this.client) {
+      return false;
+    }
 
     try {
       const envelope = EventEnvelopeSchema.parse({

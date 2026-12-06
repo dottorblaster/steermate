@@ -829,12 +829,19 @@ export class SteermatePiExtension {
     }
 
     try {
-      return buildSessionSnapshot({
+      const checkpoint = this.supervisor?.currentSequence ?? 0;
+      const snapshot = buildSessionSnapshot({
         session: cloneSession(active.session),
         sessionManager: active.ctx.sessionManager,
-        sequenceWatermark: this.supervisor?.currentSequence ?? 0,
+        sequenceWatermark: checkpoint,
         capturedAt: Date.now(),
       });
+
+      if ((this.supervisor?.currentSequence ?? 0) !== checkpoint) {
+        throw new Error("Event sequencing changed during snapshot capture");
+      }
+
+      return snapshot;
     } catch (error) {
       throw new ProtocolError("internal_error", "Failed to build the session snapshot", {
         cause: error,

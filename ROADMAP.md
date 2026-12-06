@@ -94,22 +94,28 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 4 — Browser transport and security
 
-- [ ] Implement configuration loading.
-- [ ] Implement authentication.
-- [ ] Implement authorization.
-- [ ] Implement read-only and interactive access.
-- [ ] Implement HTTP static asset serving.
-- [ ] Implement WebSocket server.
-- [ ] Implement session subscriptions.
-- [ ] Implement command routing.
-- [ ] Implement sequence numbers and event buffers.
-- [ ] Implement snapshot synchronization.
-- [ ] Implement reconnect recovery.
-- [ ] Implement frame size and rate limits.
-- [ ] Implement Origin validation.
-- [ ] Test unauthorized access rejection.
-- [ ] Test session isolation.
-- [ ] Test stale command rejection and duplicate handling.
+- [x] Implement browser configuration loading and secure defaults.
+- [x] Implement the HTTP server, health endpoint, and graceful lifecycle integration.
+- [x] Implement safe static asset serving with traversal and source-map protections.
+- [x] Implement local pairing-code creation through the Unix socket and a pairing CLI.
+- [x] Implement single-use pairing, HttpOnly browser sessions, expiry, revocation, and logout.
+- [x] Implement Host, Origin, CSRF, and cookie security boundaries.
+- [x] Implement authorization for session discovery, snapshots, subscriptions, replay, and commands.
+- [x] Implement separate read-only and interactive browser capabilities.
+- [x] Implement authenticated WebSocket upgrades and the browser handshake protocol.
+- [x] Implement session subscriptions and deterministic unsubscribe/cleanup.
+- [x] Implement browser command routing through the existing daemon IPC route.
+- [x] Implement daemon epochs, stream identities, extension-owned sequence cursors, and bounded event buffers.
+- [x] Implement snapshot checkpoints with synchronous extension-side linearization and registry revalidation.
+- [x] Implement replay, explicit replay gaps, and resynchronization-required responses.
+- [x] Implement reconnect recovery without automatic command replay.
+- [x] Implement frame, body, connection, subscription, request, command, and outbound queue limits.
+- [x] Implement slow-consumer handling and ping/pong liveness.
+- [x] Test unauthorized access, cross-origin rejection, session isolation, stale targets, duplicate requests, and revocation.
+- [x] Test deterministic snapshot/event races A–J and end-to-end reconstruction.
+- [x] Add the cross-process Phase 4 demonstration.
+- [x] Add authenticated browser checks to the real Pi 1.8.0 smoke test.
+- [x] Update architecture, protocol, security, README, and agent documentation.
 
 ## Phase 5 — Web application
 
@@ -195,3 +201,19 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Real Pi 1.8.0 RPC smoke test passed: extension loaded, `/steermate` registered, status/enable/share/unshare/disable worked, a daemon crash was recovered and the session re-registered, session replacement cleaned up, Pi remained operational, and the daemon stopped cleanly.
 - Real two-process Pi smoke test passed: two independent Pi 1.8.0 processes shared one daemon, registered independently, one unshared, and both exited cleanly.
 - Live-model delivery of remote prompts, steering, follow-ups, and cancellation settlement remains untested without provider credentials. Browser transport, authentication, event replay, and the web UI remain future work.
+
+### 2026-12-06 — Phase 4
+
+- Implemented the daemon-owned HTTP server on `127.0.0.1:7420` with safe static asset delivery, health checks, authentication endpoints, and one WebSocket upgrade path.
+- Implemented short-lived single-use pairing codes created through the local Unix socket, `steermate-pair`, HttpOnly SameSite cookies, server-side hashed browser sessions, CSRF logout, expiry, revocation, and restart invalidation.
+- Implemented Host and Origin validation, explicit public-origin configuration for reverse proxies, no permissive CORS, no proxy-header trust, and secure cookies for HTTPS public origins.
+- Implemented authenticated browser WebSocket handshakes, request correlation, bounded duplicate-response caching, frame/body/connection/subscription/request limits, and slow-consumer disconnection.
+- Implemented shared-session discovery with separate read/control capabilities and per-operation revalidation. Unshared sessions remain hidden and revocation is immediate.
+- Implemented browser command routing through the existing daemon `routeCommand` and extension IPC path; stale generations and disconnected instances are rejected.
+- Implemented daemon epochs, extension-owned per-generation sequence cursors, bounded per-stream event buffers, and replay.
+- Implemented extension snapshot checkpoints: synchronous snapshot capture, watermark verification, daemon-side registry revalidation, paused subscriptions, and post-acknowledgement flush.
+- Implemented explicit replay-gap and resynchronization responses, generation/epoch invalidation, and no automatic command replay.
+- Added deterministic tests for event-before/during/after snapshot, concurrent tool events, buffer exhaustion, generation replacement, daemon epoch restart, IPC interruption, duplicate delivery, auth revocation, reconnect replay, and end-to-end reconstruction.
+- Added 212 passing tests at the Phase 4 checkpoint. The cross-process Phase 4 demo passed with two simulated extensions, authenticated browser discovery, isolated subscriptions, steering, replay, gap detection, fresh resynchronization, sharing revocation, and clean resource removal.
+- The real Pi 1.8.0 smoke test passed with authenticated browser discovery and an empty real-session snapshot/subscription, in addition to daemon crash recovery and session replacement cleanup.
+- Live-model prompt/steer/follow-up/abort delivery and populated real-session snapshots remain unverified without provider credentials. The React dashboard remains Phase 5.

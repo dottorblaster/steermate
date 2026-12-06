@@ -1,3 +1,6 @@
+export * from "./browser.js";
+export * from "./browserEvents.js";
+export * from "./browserSession.js";
 export * from "./commands.js";
 export * from "./envelopes.js";
 export * from "./errors.js";

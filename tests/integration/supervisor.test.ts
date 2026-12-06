@@ -27,6 +27,7 @@ function makeConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig> =
     heartbeatIntervalMs: 40,
     heartbeatTimeoutMs: 200,
     heartbeatSweepIntervalMs: 20,
+    browser: { enabled: false },
     ...overrides,
   });
 }

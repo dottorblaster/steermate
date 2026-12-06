@@ -153,7 +153,7 @@ async function main() {
         ],
         {
           stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, XDG_RUNTIME_DIR: runtimeRoot },
+          env: { ...process.env, XDG_RUNTIME_DIR: runtimeRoot, STEERMATE_HTTP_PORT: "0" },
         },
       ),
     );

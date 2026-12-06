@@ -15,6 +15,14 @@
     "./runtime": {
       "types": "./dist/runtime/index.d.ts",
       "import": "./dist/runtime/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "import": "./dist/browser/index.js"
+    },
+    "./cli/control": {
+      "types": "./dist/cli/controlClient.d.ts",
+      "import": "./dist/cli/controlClient.js"
     }
   },
   "files": [
@@ -32,6 +40,7 @@
     "@types/ws": "^8.18.1"
   },
   "bin": {
-    "steermate-daemon": "./dist/daemon.js"
+    "steermate-daemon": "./dist/daemon.js",
+    "steermate-pair": "./dist/cli/pair.js"
   }
 }

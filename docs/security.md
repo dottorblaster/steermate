@@ -36,7 +36,9 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - No anonymous access to session metadata, events, or commands.
 - No implicit terminal, filesystem, model-provider, or extension-confirmation endpoints.
 - Refuse to start with invalid or insecure configuration rather than silently downgrading.
-- Reject invalid Origin headers and cross-site WebSocket upgrade attempts.
+- Reject invalid Host and Origin headers and cross-site WebSocket upgrade attempts.
+- Require authentication for every session API and WebSocket upgrade, including localhost.
+- Use short-lived, single-use pairing codes created only through the protected local IPC socket.
 - Use restrictive permissions on runtime directories and Unix sockets: directory `0700`, socket `0600`, owned by the current OS user.
 - Generate authentication material with a cryptographically secure random source.
 - Do not log secrets, model credentials, or complete conversation payloads by default.
@@ -46,7 +48,7 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - The daemon resolves a per-user runtime directory. XDG_RUNTIME_DIR is preferred when it is absolute and owned by the current user with no group/other access. Otherwise the daemon uses a private `steermate-<uid>` directory under the system temporary directory.
 - Runtime directories are created with mode `0700`. Existing directories are rejected if they are symlinks, owned by another user, or accessible by group/other. Steermate never changes ownership or permissions of directories it does not own.
 - The daemon creates the Unix socket with mode `0600` and does not create a shared writable parent.
-- Phase 2 binds no TCP or HTTP port. No browser listener exists yet.
+- The browser HTTP listener is separate from the Unix socket and does not weaken IPC ownership checks. The Unix socket remains the privileged local pairing boundary.
 - Peer identity relies on Unix filesystem permissions. Peer credential checks such as Linux `SO_PEERCRED` are not implemented yet.
 - Singleton ownership uses an atomically created `0600` lock containing pid, start time, and a random nonce. A live lock holder is never treated as stale. Dead holders and aged malformed locks are recovered with content rechecks.
 - A live socket is detected by connecting to it and is never unlinked. A refused socket is treated as stale and recovered only while holding the daemon lock. Atomic socket binding is the final singleton guard.
@@ -56,6 +58,39 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Incoming frames are limited to 4 MiB by default, buffered input to 8 MiB, and the outbound queue to 8 MiB. Exceeding a limit closes the connection; slow consumers are not buffered without bound.
 - Protocol errors expose only a stable error code and a short message. Node.js errors, stack traces, and filesystem details remain local.
 - Malformed JSON, invalid UTF-8, oversized frames, unknown commands, and invalid application messages are rejected without crashing the daemon process.
+
+## Browser HTTP and WebSocket security
+
+- The browser listener defaults to `127.0.0.1:7420`. It does not bind non-loopback addresses unless `allowRemote` and an explicit public origin or origin allowlist are configured.
+- Host headers are validated against the loopback/configured hosts. Origin is required on pairing, logout, and WebSocket upgrades. Missing Origin is rejected by default; the test-only relaxation is explicit.
+- `X-Forwarded-Proto`, `X-Forwarded-Host`, and similar proxy headers are not trusted. HTTPS termination must be declared through `publicOrigin`; secure cookies are forced for HTTPS public origins.
+- Authentication is mandatory even for localhost. Static assets contain no session data. `/healthz` contains only a liveness boolean.
+- Pairing codes are generated only by `daemon.pairing.create` over the local Unix socket. Codes use cryptographically secure randomness, are stored as hashes, expire, are single-use, and are never placed in URLs or logs.
+- Pairing and login attempts are rate-limited by client address. Invalid, expired, and reused codes return the same generic failure.
+- Browser session tokens are opaque random values stored only as SHA-256 hashes server-side. Cookies are `HttpOnly`, `SameSite=Strict`, path-scoped, and `Secure` when HTTPS is configured. Browser sessions are invalidated on daemon restart and can be revoked immediately.
+- Logout requires the per-session CSRF token returned by `/api/auth/session`, plus valid Origin and JSON content type. CORS is not enabled.
+- Authentication is checked at WebSocket upgrade time, on each command, and periodically while the socket remains open. Logout, expiry, or server-side revocation closes associated sockets immediately.
+- Host/origin checks, cookie flags, CSRF, pairing expiry, session expiry, and unauthorized upgrades have integration tests.
+
+## Browser authorization and data boundaries
+
+- Session discovery returns only registry entries with `shared: true`.
+- `read` permits listing, snapshots, subscriptions, and replay. `control` is separately required for prompt, steer, follow-up, and abort.
+- Session-level sharing and control are rechecked on every operation and on the routed extension command. A browser capability cannot grant access to an unshared session.
+- Unshared sessions are hidden from lists. Requests for unavailable targets return a generic sharing failure rather than distinguishable existence information.
+- Sharing revocation drops broker buffers and subscriptions immediately, closes the affected stream, and causes future commands to fail.
+- Browser events contain normalized Pi events, stream identity, sequence, and timestamps. They do not contain IPC connection IDs, daemon socket paths, credentials, raw Pi objects, or browser session tokens.
+- Snapshot image bytes, custom details, credentials, and oversized content remain omitted or truncated as in Phase 3.
+- Slow consumers are disconnected at bounded outbound queue limits; event processing never waits on a WebSocket write. Per-client request, command, connection, frame, subscription, replay-buffer, and HTTP-body limits are configured and documented.
+- Browser request IDs are deduplicated within a bounded cache. State-changing commands are never replayed automatically, and timeout errors explicitly describe an uncertain outcome.
+
+## Reverse proxy deployment
+
+- Bind Steermate to loopback and place it behind an authenticated TLS proxy such as Tailscale Serve or an equivalent private access layer.
+- Set `publicOrigin` to the external HTTPS origin and ensure the proxy forwards WebSocket upgrades for `/ws`.
+- Do not trust proxy forwarding headers for scheme decisions. Configure secure cookies/origin explicitly.
+- Do not expose the daemon port directly to an untrusted network. Binding a non-loopback address requires explicit opt-in, but that does not supply TLS or authentication for the transport itself.
+- Keep the upstream listener on loopback and use the proxy's access control in addition to Steermate pairing and session authorization.
 
 ## Native Pi sharing and control
 
@@ -81,21 +116,21 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Snapshots omit image bytes, provider credentials, custom-message `details`, and raw Pi internals.
 - Text, JSON tool data, message count, and overall snapshot size are bounded and marked as truncated.
 - Agent, message, and tool events use normalized DTOs and native tool call IDs.
-- Event sequence gaps may indicate events lost during a temporary disconnect. Phase 3 does not claim reliable replay.
+- Event sequence gaps are detected by the daemon broker. Phase 4 replays only bounded buffered events and requires explicit resynchronization when continuity cannot be proven.
 - Event forwarding is disabled unless the session is explicitly shared.
 - Event frames are validated by the daemon against the owning connection, session, generation, and sharing state.
 
 ## Authentication and authorization
 
 - Browser clients authenticate before receiving any live session data.
-- Prefer secure, HTTP-only, SameSite cookies over long-lived credentials in `localStorage`.
+- Browser sessions use HttpOnly, SameSite cookies with server-side opaque tokens; long-lived credentials are not stored in `localStorage`.
 - Cookies use `Secure` when served over HTTPS, and the deployment mode documents when HTTP loopback is acceptable.
-- Every subscription and command is authorized independently.
+- Every subscription and command is authorized independently against both browser capabilities and session sharing state.
 - Read-only access can list and observe sessions but cannot prompt, steer, follow up, or abort.
 - Interactive access is granted explicitly and can be revoked.
-- Provide an explicit way to revoke browser access and disable sharing for a session.
+- Pairing codes are single-use, short-lived, and generated only through local IPC.
 - Session identifiers are not secrets. Authorization must not rely on knowing an `instanceId` or `sessionId`.
-- Rate-limit authentication attempts and command traffic.
+- Authentication attempts, pairing attempts, requests, commands, connections, subscriptions, frames, and bodies are bounded and rate-limited.
 
 ## Transport and browser security
 
@@ -131,15 +166,12 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Logs are structured, bounded, and redact secrets and conversation content.
 - Uninstall and access-revocation behavior must be documented and tested.
 
-## Open items for later phases
+## Open items
 
-- Concrete cookie names, token lifetime, and revocation storage.
-- Exact origin allowlist rules for loopback and Tailscale deployments.
-- Content Security Policy and Markdown sanitizer selection.
-- Peer credential checks and socket ownership verification.
-- OS-specific runtime directory fallbacks beyond Linux/macOS.
-- Browser authentication and authorization for the Phase 4 command/snapshot routes.
-- Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement.
-- Idle-shutdown policy and its interaction with open browser subscriptions.
-- Rate limiting for IPC clients and command traffic.
-- Threat model review after browser authentication is implemented.
+- Peer credential checks and socket ownership verification remain unimplemented; local socket access relies on filesystem permissions.
+- Browser event replay is bounded and ephemeral. There is no persistence across daemon restart.
+- Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement remains outstanding without provider credentials.
+- Browser pairing and authorization are tested with HTTP/WebSocket clients, not yet through the Phase 5 React interface.
+- Markdown rendering and sanitizer selection remain Phase 5 concerns; tool output must never be executed as markup.
+- OS-specific runtime directory fallbacks beyond Linux/macOS remain limited.
+- Rate limiting for Unix socket IPC clients remains separate from browser request limits.

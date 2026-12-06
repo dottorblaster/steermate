@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+import {
+  BrowserResyncReasonSchema,
+  BrowserStreamEventSchema,
+  BrowserStreamIdentitySchema,
+} from "./browserEvents.js";
+import { BrowserCapabilitySchema, BrowserSessionSummarySchema } from "./browserSession.js";
 import { WireErrorSchema } from "./errors.js";
 import { EventEnvelopeSchema } from "./events.js";
 import {
@@ -139,7 +145,7 @@ export const SessionsListPayloadSchema = z.object({}).strict();
 
 export const SessionsListResultSchema = z
   .object({
-    sessions: z.array(SessionInfoSchema).max(1000),
+    sessions: z.array(BrowserSessionSummarySchema).max(1000),
   })
   .strict();
 
@@ -147,13 +153,40 @@ export const SessionSubscribePayloadSchema = z
   .object({
     target: SessionIdentitySchema,
     afterSequence: SequenceSchema.optional(),
+    stream: BrowserStreamIdentitySchema.optional(),
+  })
+  .strict();
+
+export const BrowserReplaySchema = z
+  .object({
+    fromSequence: SequenceSchema,
+    toSequence: SequenceSchema,
+    events: z.array(BrowserStreamEventSchema).max(5000),
   })
   .strict();
 
 export const SessionSubscribeResultSchema = z
   .object({
     subscriptionId: z.string().min(1).max(128),
-    snapshot: SessionSnapshotSchema,
+    stream: BrowserStreamIdentitySchema,
+    mode: z.enum(["snapshot", "replay"]),
+    snapshot: SessionSnapshotSchema.optional(),
+    replay: BrowserReplaySchema.optional(),
+    resyncReason: BrowserResyncReasonSchema.optional(),
+  })
+  .strict();
+
+export const DaemonPairingCreatePayloadSchema = z
+  .object({
+    capabilities: z.array(BrowserCapabilitySchema).min(1).max(2).optional(),
+  })
+  .strict();
+
+export const DaemonPairingCreateResultSchema = z
+  .object({
+    code: z.string().min(1).max(64),
+    expiresAt: TimestampSchema,
+    capabilities: z.array(BrowserCapabilitySchema).min(1).max(2),
   })
   .strict();
 
@@ -249,6 +282,12 @@ const extensionCommandResult = defineCommand(
 
 const daemonInfo = defineCommand("daemon.info", DaemonInfoPayloadSchema, DaemonInfoResultSchema);
 
+const daemonPairingCreate = defineCommand(
+  "daemon.pairing.create",
+  DaemonPairingCreatePayloadSchema,
+  DaemonPairingCreateResultSchema,
+);
+
 const extensionSetSharing = defineCommand(
   "extension.setSharing",
   ExtensionSetSharingPayloadSchema,
@@ -312,6 +351,7 @@ const extensionCommandRequests = [
   extensionCommandResult.request,
   extensionSetSharing.request,
   daemonInfo.request,
+  daemonPairingCreate.request,
 ] as const;
 
 const browserCommandRequests = [
@@ -346,6 +386,7 @@ export const commandDefinitions = {
   [extensionCommandResult.type]: extensionCommandResult,
   [extensionSetSharing.type]: extensionSetSharing,
   [daemonInfo.type]: daemonInfo,
+  [daemonPairingCreate.type]: daemonPairingCreate,
   [sessionsList.type]: sessionsList,
   [sessionSubscribe.type]: sessionSubscribe,
   [sessionUnsubscribe.type]: sessionUnsubscribe,

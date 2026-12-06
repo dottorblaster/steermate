@@ -10,6 +10,7 @@ import { SessionInfoSchema } from "../packages/protocol/dist/index.js";
 import { DaemonSupervisor } from "../packages/extension/dist/index.js";
 
 const scriptPath = fileURLToPath(import.meta.url);
+process.env.STEERMATE_HTTP_ENABLED ??= "0";
 let currentPhase = "initialization";
 const daemonEntryPoint = fileURLToPath(
   new URL("../packages/daemon/dist/daemon.js", import.meta.url),

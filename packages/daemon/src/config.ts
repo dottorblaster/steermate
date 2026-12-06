@@ -1,5 +1,11 @@
 import { ProtocolError } from "@steermate/protocol";
 
+import {
+  DEFAULT_BROWSER_CONFIG,
+  loadBrowserConfig,
+  resolveBrowserConfig,
+  type BrowserConfig,
+} from "./browser/config.js";
 import { DEFAULT_LOG_MAX_BYTES, LOG_LEVELS, parseLogLevel, type LogLevel } from "./logger.js";
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
@@ -7,6 +13,10 @@ export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 export const DEFAULT_HEARTBEAT_SWEEP_INTERVAL_MS = 1_000;
 export const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 3_000;
+
+export interface DaemonConfigOverrides extends Partial<Omit<DaemonConfig, "browser">> {
+  browser?: Partial<BrowserConfig>;
+}
 
 export interface DaemonConfig {
   runtimeDirectory?: string;
@@ -21,6 +31,7 @@ export interface DaemonConfig {
   heartbeatTimeoutMs: number;
   heartbeatSweepIntervalMs: number;
   idleShutdownTimeoutMs?: number;
+  browser: BrowserConfig;
 }
 
 const DEFAULT_CONFIG: DaemonConfig = {
@@ -31,9 +42,10 @@ const DEFAULT_CONFIG: DaemonConfig = {
   heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
   heartbeatTimeoutMs: DEFAULT_HEARTBEAT_TIMEOUT_MS,
   heartbeatSweepIntervalMs: DEFAULT_HEARTBEAT_SWEEP_INTERVAL_MS,
+  browser: DEFAULT_BROWSER_CONFIG,
 };
 
-export function resolveDaemonConfig(overrides: Partial<DaemonConfig> = {}): DaemonConfig {
+export function resolveDaemonConfig(overrides: DaemonConfigOverrides = {}): DaemonConfig {
   if (
     overrides.idleShutdownTimeoutMs !== undefined &&
     (!Number.isInteger(overrides.idleShutdownTimeoutMs) || overrides.idleShutdownTimeoutMs < 0)
@@ -44,9 +56,15 @@ export function resolveDaemonConfig(overrides: Partial<DaemonConfig> = {}): Daem
     );
   }
 
+  const browser = resolveBrowserConfig({
+    ...DEFAULT_BROWSER_CONFIG,
+    ...DEFAULT_CONFIG.browser,
+    ...overrides.browser,
+  });
   const config: DaemonConfig = {
     ...DEFAULT_CONFIG,
     ...overrides,
+    browser,
     idleShutdownTimeoutMs:
       overrides.idleShutdownTimeoutMs && overrides.idleShutdownTimeoutMs > 0
         ? overrides.idleShutdownTimeoutMs
@@ -152,6 +170,7 @@ export function loadDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonCo
       env.STEERMATE_IDLE_SHUTDOWN_MS,
       "STEERMATE_IDLE_SHUTDOWN_MS",
     ),
+    browser: loadBrowserConfig(env),
   });
 }
 

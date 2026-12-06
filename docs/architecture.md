@@ -33,14 +33,14 @@ The extension must not create agent loops, own conversation state, or block Pi e
 
 ### Daemon
 
-- Owns the per-user runtime directory, singleton lock, Unix socket, and future browser listener.
+- Owns the per-user runtime directory, singleton lock, Unix socket, and authenticated browser listener.
 - Resolves XDG runtime directories or a private temporary fallback.
 - Maintains an in-memory registry of registered live sessions with connection ownership.
 - Tracks heartbeat liveness and removes stale registrations.
 - Routes commands by live instance, session generation, connection ownership, sharing, and control permissions.
 - Sends correlated requests to the owning extension connection and validates normalized events against the current registration.
-- Maintains bounded per-session event buffers for reconnect recovery in later phases.
-- Authenticates and authorizes browser clients in later phases.
+- Maintains bounded per-session event buffers for reconnect recovery.
+- Authenticates and authorizes browser clients and enforces read/control capabilities.
 - Supports graceful signal shutdown and optional idle shutdown.
 - Does not persist conversations, spawn Pi sessions, or control Pi agent lifecycles.
 
@@ -48,7 +48,7 @@ The extension must not create agent loops, own conversation state, or block Pi e
 
 - Shared Zod schemas and inferred TypeScript types.
 - Major/minor version negotiation and discriminated envelope unions.
-- Session identities, sharing metadata, extension/browser command contracts, snapshot DTOs, normalized event bodies, and structured wire errors.
+- Session identities, sharing metadata, extension/browser command contracts, snapshot DTOs, normalized event bodies, browser stream identities, replay results, and structured wire errors.
 - Reusable NDJSON framing and a bounded outbound write queue.
 - No dependency on React, Node networking, or Pi runtime modules.
 
@@ -58,7 +58,17 @@ The extension must not create agent loops, own conversation state, or block Pi e
 - `@steermate/extension` owns the reusable `IpcClient`: connection establishment, handshake, request correlation, per-request timeouts, event subscriptions, and disconnect handling.
 - Both transports use the protocol package for framing, validation, error types, and limits.
 - Each connection is bounded by maximum frame size, maximum buffered input, and a maximum outbound queue. Slow consumers are disconnected rather than buffered without limit.
-- Phase 1 provides the transport. Phase 2 adds daemon lifecycle, runtime paths, singleton locking, the session registry, heartbeats, idle shutdown, and extension-side reconnection. Phase 3 adds native Pi lifecycle adaptation, snapshots, event forwarding, remote command execution, sharing controls, and native Pi commands. Browser transport is not implemented.
+- Phase 1 provides the transport. Phase 2 adds daemon lifecycle, runtime paths, singleton locking, the session registry, heartbeats, idle shutdown, and extension-side reconnection. Phase 3 adds native Pi lifecycle adaptation, snapshots, event forwarding, remote command execution, sharing controls, and native Pi commands. Phase 4 adds the authenticated browser HTTP/WebSocket transport, pairing, authorization, event brokering, replay, and snapshot synchronization.
+
+### Browser transport
+
+- One `node:http` server serves the compiled Vite output, authentication endpoints, and the WebSocket upgrade endpoint.
+- `ws` provides the WebSocket transport with no per-message compression, a bounded frame size, ping/pong liveness, and bounded outbound queues.
+- Static assets are resolved relative to the installed daemon module, not the process working directory. Real-path containment, a MIME allowlist, source-map denial, and SPA fallback prevent traversal and development-file exposure.
+- Authentication uses single-use pairing codes created through the protected local Unix socket. Browser sessions use opaque random tokens with hashed server-side storage and HttpOnly SameSite cookies.
+- The gateway validates Host and Origin before upgrades, checks authentication at upgrade time, revalidates auth during connection lifetime, and closes sockets immediately on logout, expiry, or revocation.
+- The event broker is independent of HTTP/WebSocket details. It owns bounded per-stream buffers and subscriber bookkeeping, and never exposes internal IPC connection IDs or raw Pi objects.
+- Browser commands are authorized independently, then routed through the existing daemon `routeCommand` path and extension IPC request/response correlation.
 
 ### Web application
 
@@ -138,7 +148,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.2` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.3` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
@@ -185,6 +195,24 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - The extension emits events and metadata updates without awaiting network work in hot event paths. Metadata sync is coalesced to one in-flight update plus one pending update.
 - The daemon sends commands to extensions through correlated server-initiated requests; the extension revalidates the active instance/session/generation and sharing permissions before executing.
 
+## Phase 4 browser transport decisions
+
+- The HTTP server starts only after configuration validation, lock acquisition, and IPC socket binding. A browser bind failure aborts startup and releases the lock, socket, and browser resources. Shutdown closes browser sockets and the HTTP listener before clearing the registry and IPC server.
+- The server defaults to `127.0.0.1:7420`. Non-loopback binding requires both an explicit remote-binding flag and a public origin or origin allowlist. Host validation rejects unknown loopback hosts; Origin validation accepts configured origins or an exact same-origin HTTP request.
+- `X-Forwarded-*` headers are not trusted. HTTPS termination must be declared through `publicOrigin`, which also forces secure cookies. The upstream daemon should remain bound to loopback behind Tailscale Serve or an equivalent authenticated proxy.
+- Pairing is initiated only through `daemon.pairing.create` on the local Unix socket. Codes are generated with cryptographic randomness, stored as hashes, expire, and are consumed before a browser session is created. The CLI never prints or logs long-lived tokens.
+- Browser sessions are in-memory and deliberately invalidated when the daemon restarts. They are not JWTs and are never stored in browser local storage. Logout, expiry, and daemon shutdown revoke them.
+- CSRF protection uses a per-session token returned by `/api/auth/session` and required on logout. Cookie-authenticated state changes also require valid Origin and JSON content type.
+- Browser discovery uses only the live registry and hides every unshared session. Read and control capabilities are separate; per-session sharing and control are checked again at command time.
+- Commands use the existing extension IPC route. Browser request IDs are cached per connection with a bounded cache; duplicate IDs return the cached response and are never re-executed. Timeout outcomes are reported as uncertain.
+- Extension event sequences are the canonical per-generation cursors. The daemon adds its instance ID as the epoch and wraps events with the full stream identity. The daemon never renumbers or fabricates upstream sequence numbers.
+- The extension snapshot checkpoint is the extension sequence read immediately before a synchronous `buildSessionSnapshot()` call, with a post-build check that sequencing did not change. The daemon revalidates the registry generation after the snapshot round trip before creating a subscription.
+- The broker buffers events from sharing start through subscription acknowledgement. A subscription is created paused at the snapshot watermark, the snapshot response is queued, and only events above the watermark are delivered when activated. This avoids both lost events and double application.
+- Replay is allowed only when every event after the requested cursor is still in the bounded buffer and no unrecovered sequence gap intersects the range. Otherwise the client receives `replay_gap` or `resync_required` and must request a fresh snapshot.
+- Slow browser consumers are closed at a bounded outbound queue/frame limit. Event delivery to the broker is never blocked on a WebSocket write. No compression is enabled by default.
+- An idle browser connection does not cancel daemon idle shutdown. If idle shutdown is configured and no Pi instances remain, the daemon exits after its grace period and closes browser clients with a shutdown notice.
+- Browser authentication and event buffers are ephemeral. A daemon restart invalidates cookies, subscriptions, and all replay cursors.
+
 ## Verified Phase 3 Pi compatibility
 
 Verified against `@earendil-works/pi-coding-agent` 1.8.0 and its installed declarations:
@@ -216,6 +244,24 @@ The daemon executable reads environment variables. The extension launcher sets t
 | `STEERMATE_HEARTBEAT_SWEEP_INTERVAL_MS` | 1 s                          | Stale-registration sweep            |
 | `STEERMATE_IDLE_SHUTDOWN_MS`            | disabled (`0`)               | Optional idle shutdown              |
 | `STEERMATE_NODE_EXECUTABLE`             | discovered                   | Node.js executable for auto-start   |
+| `STEERMATE_HTTP_ENABLED`                | `true`                       | Enable the browser listener         |
+| `STEERMATE_HTTP_HOST`                   | `127.0.0.1`                  | Browser bind address                |
+| `STEERMATE_HTTP_PORT`                   | `7420`                       | Browser port (`0` for ephemeral)    |
+| `STEERMATE_HTTP_ALLOW_REMOTE`           | `false`                      | Explicit non-loopback binding       |
+| `STEERMATE_PUBLIC_ORIGIN`               | unset                        | External HTTPS origin               |
+| `STEERMATE_ALLOWED_ORIGINS`             | unset                        | Comma-separated origin allowlist    |
+| `STEERMATE_ALLOW_MISSING_ORIGIN`        | `false`                      | Test-only Origin relaxation         |
+| `STEERMATE_SECURE_COOKIES`              | derived from origin          | Secure cookie flag                  |
+| `STEERMATE_WEB_ROOT`                    | installed web assets         | Static asset directory              |
+| `STEERMATE_MAX_BROWSER_CONNECTIONS`     | `32`                         | Concurrent browser sockets          |
+| `STEERMATE_MAX_BROWSER_MESSAGE_BYTES`   | `256 KiB`                    | Incoming WebSocket frame limit      |
+| `STEERMATE_MAX_SUBSCRIPTIONS`           | `16`                         | Subscriptions per browser           |
+| `STEERMATE_EVENT_BUFFER_MAX_EVENTS`     | `1000`                       | Per-stream replay event limit       |
+| `STEERMATE_EVENT_BUFFER_MAX_BYTES`      | `4 MiB`                      | Per-stream replay byte limit        |
+| `STEERMATE_MAX_OUTBOUND_QUEUE_BYTES`    | `8 MiB`                      | Browser outbound queue limit        |
+| `STEERMATE_MAX_HTTP_BODY_BYTES`         | `16 KiB`                     | HTTP JSON body limit                |
+| `STEERMATE_AUTH_SESSION_TTL_MS`         | `12 h`                       | Browser session lifetime            |
+| `STEERMATE_PAIRING_CODE_TTL_MS`         | `5 min`                      | Pairing code lifetime               |
 
 Run the daemon directly with `node <daemon-entry>` when debugging or when automatic runtime discovery is unavailable.
 
@@ -223,7 +269,7 @@ Run the daemon directly with `node <daemon-entry>` when debugging or when automa
 
 - The extension package now has a real Pi factory, native lifecycle/event adaptation, snapshots, sharing, and remote command execution.
 - The daemon executable, runtime resolution, singleton locking, session registry, heartbeat sweep, idle shutdown, structured logging, command routing, and extension event validation are implemented.
-- Browser transport, browser authentication, event replay, and the web UI remain later phases.
+- Browser transport, pairing/authentication, per-session authorization, event replay, and snapshot synchronization are implemented. The interactive web UI remains Phase 5.
 - Remote prompt/steer/follow-up/abort behavior is mock- and socket-integration-tested. Real live-model delivery was not exercised because CI and the smoke environment do not require model credentials.
-- Authentication will use secure cookies by default; long-lived browser credentials must not be stored in local storage.
+- Browser authentication uses HttpOnly SameSite cookies and server-side opaque sessions. Long-lived credentials are not stored in local storage.
 - The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.

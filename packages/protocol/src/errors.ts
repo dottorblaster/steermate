@@ -34,6 +34,21 @@ export const WireErrorCodeSchema = z.enum([
   "agent_busy",
   "agent_idle",
   "snapshot_too_large",
+  "not_authenticated",
+  "not_authorized",
+  "invalid_origin",
+  "invalid_host",
+  "pairing_invalid",
+  "pairing_expired",
+  "pairing_rate_limited",
+  "subscription_not_found",
+  "subscription_limit_exceeded",
+  "replay_gap",
+  "resync_required",
+  "slow_consumer",
+  "too_many_connections",
+  "rate_limited",
+  "request_body_too_large",
 ]);
 
 export type WireErrorCode = z.infer<typeof WireErrorCodeSchema>;

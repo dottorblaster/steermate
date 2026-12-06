@@ -8,7 +8,9 @@ import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_HEARTBEAT_TIMEOUT_MS,
   Logger,
+  loadBrowserConfig,
   loadDaemonConfig,
+  resolveBrowserConfig,
   resolveDaemonConfig,
 } from "@steermate/daemon";
 
@@ -54,6 +56,40 @@ describe("daemon configuration", () => {
 
   it("treats zero idle timeout as disabled", () => {
     expect(resolveDaemonConfig({ idleShutdownTimeoutMs: 0 }).idleShutdownTimeoutMs).toBeUndefined();
+  });
+
+  it("provides secure browser defaults and validates remote binding", () => {
+    const defaults = resolveBrowserConfig();
+    expect(defaults.enabled).toBe(true);
+    expect(defaults.host).toBe("127.0.0.1");
+    expect(defaults.port).toBe(7420);
+    expect(defaults.allowRemote).toBe(false);
+    expect(defaults.secureCookies).toBe(false);
+
+    expect(() => resolveBrowserConfig({ host: "0.0.0.0" })).toThrowError(
+      expect.objectContaining({ code: "invalid_configuration" }),
+    );
+
+    expect(() => resolveBrowserConfig({ host: "0.0.0.0", allowRemote: true })).toThrowError(
+      expect.objectContaining({ code: "invalid_configuration" }),
+    );
+
+    const remote = resolveBrowserConfig({
+      host: "0.0.0.0",
+      allowRemote: true,
+      publicOrigin: "https://steermate.example",
+    });
+    expect(remote.secureCookies).toBe(true);
+    expect(remote.publicOrigin).toBe("https://steermate.example");
+
+    expect(loadBrowserConfig({ STEERMATE_HTTP_PORT: "0" }).port).toBe(0);
+    expect(
+      loadBrowserConfig({
+        STEERMATE_HTTP_HOST: "0.0.0.0",
+        STEERMATE_HTTP_ALLOW_REMOTE: "true",
+        STEERMATE_PUBLIC_ORIGIN: "https://steermate.example",
+      }).allowRemote,
+    ).toBe(true);
   });
 
   it("rejects contradictory or unsafe configuration", () => {

@@ -4,7 +4,7 @@ The protocol is shared by the extension, daemon, and web client. It is transport
 
 ## Status
 
-Phase 3 builds on the Phase 1/2 transport with native Pi integration:
+Phase 4 builds on the Phase 1–3 transport with an authenticated browser surface:
 
 - Major/minor protocol version negotiation.
 - Handshake, request, response, event, and protocol-error envelopes.
@@ -14,13 +14,15 @@ Phase 3 builds on the Phase 1/2 transport with native Pi integration:
 - Sharing and remote-control flags.
 - Normalized conversation snapshots and agent, message, tool, and interaction events.
 - Bidirectional requests over the extension IPC transport.
+- Authenticated HTTP pairing, HttpOnly browser sessions, and WebSocket upgrades.
+- Browser stream identities, daemon epochs, sequence cursors, bounded replay, and snapshot checkpoints.
 - Structured wire errors and bounded NDJSON framing.
 
-The browser HTTP/WebSocket transport, authentication, browser event replay, and browser UI remain later phases. The internal daemon command router and extension command execution path are implemented and tested.
+Phase 4 does not implement the React session dashboard. It provides the browser transport and server-side contracts that Phase 5 will consume.
 
 ## Version negotiation
 
-The protocol identity is `steermate`. The current version is `1.2`.
+The protocol identity is `steermate`. The current version is `1.3`.
 
 ```typescript
 interface ProtocolVersion {
@@ -41,7 +43,7 @@ Different major versions, a newer client minor, duplicate handshakes, and non-ex
 
 The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 adds snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. These are additive within major version 1. A `1.1` client can connect to a `1.2` server, while a `1.2` client rejects a server that only supports an older minor.
+Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. These are additive within major version 1. Older minor clients may connect to a `1.3` server, while a `1.3` client rejects a server that only supports an older minor.
 
 ## Wire format
 
@@ -84,7 +86,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 2 },
+  "version": { "major": 1, "minor": 3 },
   "role": "extension",
   "client": { "name": "steermate-extension", "version": "0.1.0" }
 }
@@ -98,7 +100,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 2 },
+  "version": { "major": 1, "minor": 3 },
   "role": "extension",
   "connectionId": "af7d3c77-1a8b-4eb6-ab77-04e6f64d7a86"
 }
@@ -207,20 +209,98 @@ Event sequences are non-negative integers scoped to a session generation. Buffer
 
 A successful response means the daemon accepted the command and a handler produced a valid result. For future Pi commands, this must not be treated as proof that Pi executed the command. The command status model distinguishes `received`, `accepted`, `queued`, `delivered`, `rejected`, and `failed`; `delivered` must only be used with real evidence.
 
+## Browser HTTP transport
+
+The daemon owns one HTTP server, one WebSocket gateway, and the existing Unix socket listener. The browser listener starts and stops with the daemon.
+
+| Endpoint            | Method      | Purpose                                                                      |
+| ------------------- | ----------- | ---------------------------------------------------------------------------- |
+| `/healthz`          | GET         | Liveness only; returns `{ "ok": true }` with no session data.                |
+| `/`                 | GET         | Compiled web application.                                                    |
+| `/assets/*`         | GET         | Compiled Vite assets with a restrictive MIME allowlist and path containment. |
+| `/api/auth/session` | GET         | Current browser authentication state, capabilities, expiry, and CSRF token.  |
+| `/api/session`      | GET         | Alias for the browser authentication state.                                  |
+| `/api/auth/pair`    | POST        | Redeems a short-lived local pairing code and sets the browser cookie.        |
+| `/api/auth/logout`  | POST        | Revokes the current browser session; requires CSRF.                          |
+| `/ws`               | GET/Upgrade | Authenticated browser WebSocket.                                             |
+
+The HTTP server defaults to `127.0.0.1:7420`. Non-loopback binding requires explicit remote binding plus a configured public origin or origin allowlist. Host and Origin are validated before serving API data, pairing, or upgrading a WebSocket. CORS is not enabled. Cookies are `HttpOnly`, `SameSite=Strict`, `Path=/`, and add `Secure` when configured for HTTPS termination. Browser sessions are opaque random tokens stored only as SHA-256 hashes server-side and are invalidated on daemon restart.
+
+Pairing codes are generated only through the local Unix socket command `daemon.pairing.create`, normally via `steermate-pair`. Codes are short-lived, single-use, and are never accepted in a URL or logged. Pairing attempts are rate-limited by client address.
+
+## WebSocket protocol
+
+The WebSocket upgrade is authenticated using the browser session cookie. The gateway validates Host, Origin, session expiry, and the `read` capability before accepting the upgrade. Missing Origin is rejected by default.
+
+After the upgrade, the browser sends the normal protocol handshake with `role: "browser"`:
+
+```json
+{
+  "type": "handshake",
+  "requestId": "request-1",
+  "timestamp": 1700000000000,
+  "protocol": "steermate",
+  "version": { "major": 1, "minor": 3 },
+  "role": "browser",
+  "client": { "name": "steermate-web" }
+}
+```
+
+The server responds with a `handshake_response` containing a unique browser connection ID. Requests use the same correlated request/response envelope as the extension transport, but the command must be a browser command. Responses are matched by `requestId`; duplicate request IDs are answered from a bounded response cache rather than re-executed. Incoming and outgoing frames are bounded, and slow consumers are disconnected rather than buffered without limit.
+
+Server-pushed event messages have this shape:
+
+```json
+{
+  "type": "session_event",
+  "subscriptionId": "subscription-1",
+  "stream": {
+    "daemonInstanceId": "daemon-1",
+    "instanceId": "instance-1",
+    "sessionId": "session-1",
+    "generation": 3
+  },
+  "sequence": 17,
+  "timestamp": 1700000000000,
+  "event": {
+    "type": "message.delta",
+    "messageId": "message-1",
+    "contentIndex": 0,
+    "block": "text",
+    "delta": "hello",
+    "replace": false
+  }
+}
+```
+
+A continuity failure is explicit:
+
+```json
+{
+  "type": "session.resync_required",
+  "subscriptionId": "subscription-1",
+  "reason": "replay_gap",
+  "message": "The requested events are no longer available"
+}
+```
+
+Reasons include `replay_gap`, `buffer_unavailable`, `generation_changed`, `session_changed`, `sharing_revoked`, `daemon_restart`, and `subscription_invalid`. A browser must discard the old cursor and request a fresh snapshot subscription.
+
 ## Commands
 
 ### Extension commands
 
-| Command                   | Request payload                        | Result                                |
-| ------------------------- | -------------------------------------- | ------------------------------------- |
-| `extension.register`      | `{ session: SessionInfo }`             | `{ accepted: true, connectionId }`    |
-| `extension.unregister`    | `{ target: SessionIdentity }`          | `{ accepted: true }`                  |
-| `extension.heartbeat`     | `{ target, observedAt }`               | `{ receivedAt }`                      |
-| `extension.snapshot`      | `{ target }`                           | `{ snapshot: SessionSnapshot }`       |
-| `extension.event`         | `{ event: EventEnvelope }`             | `{ accepted: true }`                  |
-| `extension.commandResult` | `{ commandRequestId, status, error? }` | `{ acknowledged: true }`              |
-| `extension.setSharing`    | `{ target, shared, control }`          | `{ accepted: true, shared, control }` |
-| `daemon.info`             | `{}`                                   | `{ daemon: DaemonInfo }`              |
+| Command                   | Request payload                          | Result                                |
+| ------------------------- | ---------------------------------------- | ------------------------------------- |
+| `extension.register`      | `{ session: SessionInfo }`               | `{ accepted: true, connectionId }`    |
+| `extension.unregister`    | `{ target: SessionIdentity }`            | `{ accepted: true }`                  |
+| `extension.heartbeat`     | `{ target, observedAt }`                 | `{ receivedAt }`                      |
+| `extension.snapshot`      | `{ target }`                             | `{ snapshot: SessionSnapshot }`       |
+| `extension.event`         | `{ event: EventEnvelope }`               | `{ accepted: true }`                  |
+| `extension.commandResult` | `{ commandRequestId, status, error? }`   | `{ acknowledged: true }`              |
+| `extension.setSharing`    | `{ target, shared, control }`            | `{ accepted: true, shared, control }` |
+| `daemon.info`             | `{}`                                     | `{ daemon: DaemonInfo }`              |
+| `daemon.pairing.create`   | `{ capabilities?: BrowserCapability[] }` | `{ code, expiresAt, capabilities }`   |
 
 Bare `event` envelopes are the normal live event path. `extension.event` provides an acknowledged request wrapper for cases that require correlation.
 
@@ -264,20 +344,22 @@ interface DaemonInfo {
 
 ### Browser-facing commands
 
-These contracts are defined for browser transport in Phase 4. The internal daemon router already sends them to the owning Pi extension connection.
+These commands are accepted only over the authenticated browser WebSocket and are authorized independently for every operation.
 
-| Command               | Request payload              | Result                         |
-| --------------------- | ---------------------------- | ------------------------------ |
-| `sessions.list`       | `{}`                         | `{ sessions: SessionInfo[] }`  |
-| `session.subscribe`   | `{ target, afterSequence? }` | `{ subscriptionId, snapshot }` |
-| `session.unsubscribe` | `{ subscriptionId }`         | `{ unsubscribed: true }`       |
-| `session.snapshot`    | `{ target }`                 | `{ snapshot }`                 |
-| `session.prompt`      | `{ target, message }`        | `CommandExecutionResult`       |
-| `session.steer`       | `{ target, message }`        | `CommandExecutionResult`       |
-| `session.followUp`    | `{ target, message }`        | `CommandExecutionResult`       |
-| `session.abort`       | `{ target }`                 | `CommandExecutionResult`       |
+| Command               | Request payload                       | Result                                                  |
+| --------------------- | ------------------------------------- | ------------------------------------------------------- |
+| `sessions.list`       | `{}`                                  | `{ sessions: BrowserSessionSummary[] }`                 |
+| `session.subscribe`   | `{ target, afterSequence?, stream? }` | `{ subscriptionId, stream, mode, snapshot? , replay? }` |
+| `session.unsubscribe` | `{ subscriptionId }`                  | `{ unsubscribed: true }`                                |
+| `session.snapshot`    | `{ target }`                          | `{ snapshot }`                                          |
+| `session.prompt`      | `{ target, message }`                 | `CommandExecutionResult`                                |
+| `session.steer`       | `{ target, message }`                 | `CommandExecutionResult`                                |
+| `session.followUp`    | `{ target, message }`                 | `CommandExecutionResult`                                |
+| `session.abort`       | `{ target }`                          | `CommandExecutionResult`                                |
 
-Prompts are limited to 64,000 characters. Targets always include `instanceId`, `sessionId`, and the expected `generation`.
+`BrowserSessionSummary` is a `SessionInfo` plus `shared: true`, `control`, and `connectionState: "connected"`. Only explicitly shared sessions are listed. Prompts are limited to 64,000 characters. Targets always include `instanceId`, `sessionId`, and the expected `generation`.
+
+The first subscription has no cursor. It returns `mode: "snapshot"` with an active-branch snapshot. A reconnecting subscription supplies both the last applied `afterSequence` and the complete `stream` identity. If the daemon still has the events, it returns `mode: "replay"` with an ordered replay array. If the stream identity is from a different daemon epoch or generation, or the buffer no longer covers the cursor, the request fails with `resync_required` or `replay_gap`. The client must request a fresh snapshot.
 
 ### Snapshot shape
 
@@ -320,6 +402,34 @@ Command semantics:
 
 Results report `accepted`, not model completion. Steering/follow-up delivery and cancellation settlement remain Pi-controlled.
 
+## Snapshot synchronization and replay
+
+The extension owns the per-generation event sequence. `DaemonSupervisor.sendEvent()` increments the sequence before every attempted event send, including events emitted while the extension is temporarily disconnected. A reconnect therefore exposes a sequence gap rather than silently hiding lost events. The daemon does not renumber upstream events.
+
+A snapshot's `sequenceWatermark` is the extension sequence observed at the snapshot linearization point:
+
+1. The extension command handler runs on Pi's event loop.
+2. It reads the current extension sequence.
+3. It synchronously builds the active `buildSessionProjection()` snapshot.
+4. It verifies the extension sequence did not change and returns the snapshot.
+
+JavaScript event handlers cannot interleave inside that synchronous region. No asynchronous snapshot work is performed on the extension side. Events already represented in the snapshot have sequence values at or below the watermark; events after the watermark are in the daemon broker buffer or arrive later.
+
+The daemon broker is independent of WebSocket connections and buffers validated shared-session events from the moment sharing begins. A subscription performs this sequence:
+
+1. The browser request is authenticated and authorized for the target session.
+2. The daemon requests a snapshot checkpoint from the owning extension.
+3. The broker continues buffering all events for the stream while the request is in flight.
+4. After the snapshot returns, the daemon revalidates the live registry record; if the generation changed, the subscription fails instead of combining old and new state.
+5. The broker creates a paused subscription at the snapshot watermark and returns both in the subscription response.
+6. The WebSocket response is queued first; then the broker activates the subscription and flushes only events with sequence greater than the watermark.
+
+Events with sequence lower than or equal to the watermark are never delivered separately. Duplicate upstream sequence numbers are ignored. If the buffer cannot cover the interval after the watermark or cursor, the subscription fails explicitly; events are not silently skipped.
+
+The broker's buffer is a bounded, in-memory per-stream ring with event-count and byte limits. It is cleared on session unregister, sharing revocation, generation change, daemon shutdown, and daemon restart. Cursors are scoped to `{ daemonInstanceId, instanceId, sessionId, generation }`; timestamps are never used for ordering. A daemon restart necessarily invalidates previous cursors and browser authentication sessions.
+
+Known Pi limitation: not every transient event is represented in persisted session projections. A fresh snapshot after a gap is authoritative for persisted conversation state; transient interaction or tool progress events that were lost are not reconstructed by replay. They are replaced by the next authoritative event or snapshot, and the browser is required to resynchronize when continuity cannot be proven.
+
 ## Events
 
 The protocol defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
@@ -330,7 +440,7 @@ The protocol defines stable Steermate event bodies rather than forwarding arbitr
 - Tools: `tool.started`, `tool.updated`, `tool.completed`, keyed by native `toolCallId`.
 - Local interaction: `interaction.waiting`, `interaction.resolved`.
 
-Events carry the owning instance, session, generation, monotonic sequence, timestamp, and a normalized payload. Sequence gaps indicate lost events; the daemon does not claim reliable replay before Phase 4. `agent_end` does not imply idle; `agent_settled` is the final idle signal.
+Events carry the owning instance, session, generation, monotonic sequence, timestamp, and a normalized payload. Browser deliveries additionally carry a daemon epoch and subscription ID. `agent_end` does not imply idle; `agent_settled` is the final idle signal.
 
 ## Structured errors
 
@@ -369,6 +479,21 @@ Wire error codes:
 - `agent_busy`
 - `agent_idle`
 - `snapshot_too_large`
+- `not_authenticated`
+- `not_authorized`
+- `invalid_origin`
+- `invalid_host`
+- `pairing_invalid`
+- `pairing_expired`
+- `pairing_rate_limited`
+- `subscription_not_found`
+- `subscription_limit_exceeded`
+- `replay_gap`
+- `resync_required`
+- `slow_consumer`
+- `too_many_connections`
+- `rate_limited`
+- `request_body_too_large`
 
 Wire errors contain only a stable code and a short, safe message. Stack traces, filesystem details, environment values, and underlying Node.js errors remain local. Unexpected handler failures are returned as `internal_error` with a generic message.
 

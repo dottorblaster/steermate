@@ -14,6 +14,7 @@ import {
   type SessionIdentity,
 } from "@steermate/protocol";
 
+import { BrowserServer, type BrowserAddress, type BrowserSessionRecord } from "./browser/server.js";
 import { resolveDaemonConfig, type DaemonConfig } from "./config.js";
 import { IpcServer } from "./ipc/server.js";
 import { Logger } from "./logger.js";
@@ -33,6 +34,7 @@ export interface DaemonStatus {
   sessionCount: number;
   connectionCount: number;
   idleShutdownTimeoutMs?: number;
+  browser?: BrowserAddress;
 }
 
 export interface SteermateDaemonOptions {
@@ -59,6 +61,7 @@ export class SteermateDaemon {
   private startPromise: Promise<DaemonInfo> | undefined;
   private stopPromise: Promise<void> | undefined;
   private server: IpcServer | undefined;
+  private browserServer: BrowserServer | undefined;
   private lock: DaemonLock | undefined;
   private pathsValue: RuntimePaths | undefined;
   private heartbeatSweepTimer: NodeJS.Timeout | undefined;
@@ -99,7 +102,12 @@ export class SteermateDaemon {
       sessionCount: this.registry.size,
       connectionCount: this.server?.connectionCount ?? 0,
       idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
+      browser: this.browserServer?.address,
     };
+  }
+
+  get browser(): BrowserServer | undefined {
+    return this.browserServer;
   }
 
   get sessions(): RegisteredSession[] {
@@ -291,6 +299,14 @@ export class SteermateDaemon {
         }
 
         try {
+          this.browserServer?.broker.observe(event);
+        } catch (error) {
+          this.logger.error("browser.event_broker_failed", {
+            reason: String(error),
+          });
+        }
+
+        try {
           this.onExtensionEvent?.(event);
         } catch (error) {
           this.logger.error("extension.event_handler_failed", {
@@ -314,6 +330,7 @@ export class SteermateDaemon {
         const removed = this.registry.removeConnection(connectionId);
 
         for (const record of removed) {
+          this.browserServer?.onSessionRemoved(record);
           this.logger.info("registry.removed", {
             reason: "disconnect",
             connectionId,
@@ -373,6 +390,27 @@ export class SteermateDaemon {
       );
     }
 
+    if (this.config.browser.enabled) {
+      const browserServer = new BrowserServer({
+        config: this.config.browser,
+        logger: this.logger,
+        daemonInstanceId: this.instanceId,
+        webRoot: this.config.browser.webRoot,
+        getSessions: () => this.browserSessions(),
+        routeCommand: (command, options) => this.routeCommand(command, options),
+        now: this.now,
+      });
+      this.browserServer = browserServer;
+
+      try {
+        await browserServer.start();
+      } catch (error) {
+        await browserServer.close();
+        this.browserServer = undefined;
+        throw error;
+      }
+    }
+
     this.heartbeatSweepTimer = setInterval(() => {
       this.sweepHeartbeats();
     }, this.config.heartbeatSweepIntervalMs);
@@ -396,6 +434,16 @@ export class SteermateDaemon {
   private async cleanupFailedStart(): Promise<void> {
     this.clearHeartbeatSweep();
     this.cancelIdleShutdown();
+
+    if (this.browserServer) {
+      try {
+        await this.browserServer.close();
+      } catch {
+        this.logger.debug("daemon.browser_start_cleanup_failed", { pid: process.pid });
+      }
+
+      this.browserServer = undefined;
+    }
 
     if (this.server) {
       try {
@@ -427,6 +475,16 @@ export class SteermateDaemon {
     this.clearHeartbeatSweep();
     this.cancelIdleShutdown();
     this.logger.info("daemon.stopping", { reason, pid: process.pid });
+
+    if (this.browserServer) {
+      try {
+        await this.browserServer.close();
+      } catch (error) {
+        this.logger.error("daemon.browser_close_failed", { reason: String(error) });
+      }
+
+      this.browserServer = undefined;
+    }
 
     try {
       if (this.server) {
@@ -461,8 +519,10 @@ export class SteermateDaemon {
       }
 
       case "extension.register": {
+        const previous = this.registry.find(command.payload.session.instanceId);
         const result = this.registry.register(connectionId, command.payload.session, this.now());
 
+        this.browserServer?.onSessionChanged(previous, result.record);
         this.logger.info(result.created ? "registry.registered" : "registry.updated", {
           connectionId,
           instanceId: command.payload.session.instanceId,
@@ -478,6 +538,7 @@ export class SteermateDaemon {
 
       case "extension.unregister": {
         const record = this.registry.unregister(connectionId, command.payload.target, this.now());
+        this.browserServer?.onSessionRemoved(record);
 
         this.logger.info("registry.unregistered", {
           connectionId,
@@ -491,6 +552,7 @@ export class SteermateDaemon {
       }
 
       case "extension.setSharing": {
+        const previous = this.registry.find(command.payload.target.instanceId);
         const record = this.registry.setSharing(
           connectionId,
           command.payload.target,
@@ -499,6 +561,7 @@ export class SteermateDaemon {
           this.now(),
         );
 
+        this.browserServer?.onSessionChanged(previous, record);
         this.logger.info("registry.sharing_changed", {
           connectionId,
           instanceId: record.session.instanceId,
@@ -527,6 +590,14 @@ export class SteermateDaemon {
         return { receivedAt: result.receivedAt };
       }
 
+      case "daemon.pairing.create": {
+        if (!this.browserServer) {
+          throw new ProtocolError("daemon_unavailable", "The browser server is not enabled");
+        }
+
+        return this.browserServer.createPairing(command.payload.capabilities);
+      }
+
       default:
         throw new ProtocolError(
           "command_not_available",
@@ -544,6 +615,7 @@ export class SteermateDaemon {
     const connections = new Set<string>();
 
     for (const record of expired) {
+      this.browserServer?.onSessionRemoved(record);
       this.logger.warn("registry.heartbeat_timeout", {
         connectionId: record.connectionId,
         instanceId: record.session.instanceId,
@@ -605,6 +677,14 @@ export class SteermateDaemon {
       clearInterval(this.heartbeatSweepTimer);
       this.heartbeatSweepTimer = undefined;
     }
+  }
+
+  private browserSessions(): BrowserSessionRecord[] {
+    return this.registry.listRecords().map((record) => ({
+      session: { ...record.session },
+      shared: record.shared,
+      control: record.control,
+    }));
   }
 
   private daemonInfo(): DaemonInfo {

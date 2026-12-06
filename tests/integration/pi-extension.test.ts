@@ -35,6 +35,7 @@ function daemonConfig(runtimeDirectory: string): DaemonConfig {
     heartbeatIntervalMs: 40,
     heartbeatTimeoutMs: 200,
     heartbeatSweepIntervalMs: 20,
+    browser: { enabled: false },
   });
 }
 
