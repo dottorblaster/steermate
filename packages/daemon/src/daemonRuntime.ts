@@ -6,9 +6,12 @@ import {
   PROTOCOL_VERSION,
   ProtocolError,
   type Command,
+  type CommandResultOfType,
   type ConnectionId,
   type DaemonInfo,
   type DaemonInstanceId,
+  type EventEnvelope,
+  type SessionIdentity,
 } from "@steermate/protocol";
 
 import { resolveDaemonConfig, type DaemonConfig } from "./config.js";
@@ -37,6 +40,7 @@ export interface SteermateDaemonOptions {
   logger?: Logger;
   now?: () => number;
   instanceId?: DaemonInstanceId;
+  onExtensionEvent?: (event: EventEnvelope) => void;
 }
 
 export class SteermateDaemon {
@@ -47,6 +51,7 @@ export class SteermateDaemon {
   private readonly logger: Logger;
   private readonly now: () => number;
   private readonly registry: SessionRegistry;
+  private readonly onExtensionEvent: ((event: EventEnvelope) => void) | undefined;
   private readonly stoppedPromise: Promise<string>;
   private stopResolve: ((reason: string) => void) | undefined;
   private stopReason = "stopped";
@@ -73,6 +78,7 @@ export class SteermateDaemon {
         now: () => new Date(this.now()),
       });
     this.registry = new SessionRegistry({ now: this.now });
+    this.onExtensionEvent = options.onExtensionEvent;
 
     this.stoppedPromise = new Promise<string>((resolve) => {
       this.stopResolve = resolve;
@@ -106,6 +112,63 @@ export class SteermateDaemon {
     }
 
     return this.stoppedPromise;
+  }
+
+  listSessions(): ReturnType<SessionRegistry["list"]> {
+    return this.registry.list();
+  }
+
+  async routeCommand<TCommand extends Command>(
+    command: TCommand,
+    options: { timeoutMs?: number } = {},
+  ): Promise<CommandResultOfType<TCommand["type"]>> {
+    const routing = getCommandRouting(command);
+
+    if (!routing) {
+      throw new ProtocolError(
+        "command_not_available",
+        `Command ${command.type} cannot be routed to an extension instance`,
+      );
+    }
+
+    const record = this.registry.find(routing.target.instanceId);
+
+    if (!record) {
+      throw new ProtocolError("registration_not_found", "No live instance matches the target");
+    }
+
+    if (record.session.sessionId !== routing.target.sessionId) {
+      throw new ProtocolError(
+        "invalid_session_identity",
+        "Target session does not match the instance",
+      );
+    }
+
+    if (record.session.generation !== routing.target.generation) {
+      throw new ProtocolError("stale_session_generation", "Target session generation is stale");
+    }
+
+    if (!record.shared) {
+      throw new ProtocolError("sharing_disabled", "The target session is not shared");
+    }
+
+    if (routing.requiresControl && !record.control) {
+      throw new ProtocolError("control_disabled", "Remote control is not enabled for the target");
+    }
+
+    if (!this.server) {
+      throw new ProtocolError("daemon_unavailable", "The daemon IPC server is not running");
+    }
+
+    this.logger.debug("command.routed", {
+      commandType: command.type,
+      instanceId: record.session.instanceId,
+      sessionId: record.session.sessionId,
+      generation: record.session.generation,
+      connectionId: record.connectionId,
+    });
+
+    return this.server.request(record.connectionId, command, options);
   }
 
   start(): Promise<DaemonInfo> {
@@ -208,11 +271,39 @@ export class SteermateDaemon {
       closeTimeoutMs: this.config.shutdownTimeoutMs,
       onRequest: (command, context) => this.handleCommand(context.connectionId, command),
       onEvent: (event, connectionId) => {
-        this.logger.debug("extension.event_ignored", {
+        const record = this.registry.find(event.instanceId);
+
+        if (
+          !record ||
+          record.connectionId !== connectionId ||
+          record.session.sessionId !== event.sessionId ||
+          record.session.generation !== event.generation ||
+          !record.shared
+        ) {
+          this.logger.warn("extension.event_rejected", {
+            connectionId,
+            instanceId: event.instanceId,
+            sessionId: event.sessionId,
+            generation: event.generation,
+            eventType: event.event.type,
+          });
+          return;
+        }
+
+        try {
+          this.onExtensionEvent?.(event);
+        } catch (error) {
+          this.logger.error("extension.event_handler_failed", {
+            reason: String(error),
+          });
+        }
+
+        this.logger.debug("extension.event", {
           connectionId,
           instanceId: event.instanceId,
           sessionId: event.sessionId,
           eventType: event.event.type,
+          sequence: event.sequence,
         });
       },
       onConnection: (connectionId, role) => {
@@ -399,6 +490,31 @@ export class SteermateDaemon {
         return { accepted: true };
       }
 
+      case "extension.setSharing": {
+        const record = this.registry.setSharing(
+          connectionId,
+          command.payload.target,
+          command.payload.shared,
+          command.payload.control,
+          this.now(),
+        );
+
+        this.logger.info("registry.sharing_changed", {
+          connectionId,
+          instanceId: record.session.instanceId,
+          sessionId: record.session.sessionId,
+          generation: record.session.generation,
+          shared: record.shared,
+          control: record.control,
+        });
+
+        return {
+          accepted: true,
+          shared: record.shared,
+          control: record.control,
+        };
+      }
+
       case "extension.heartbeat": {
         const result = this.registry.heartbeat(connectionId, command.payload.target, this.now());
 
@@ -504,4 +620,23 @@ export class SteermateDaemon {
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error;
+}
+
+interface CommandRouting {
+  target: SessionIdentity;
+  requiresControl: boolean;
+}
+
+function getCommandRouting(command: Command): CommandRouting | undefined {
+  switch (command.type) {
+    case "session.snapshot":
+      return { target: command.payload.target, requiresControl: false };
+    case "session.prompt":
+    case "session.steer":
+    case "session.followUp":
+    case "session.abort":
+      return { target: command.payload.target, requiresControl: true };
+    default:
+      return undefined;
+  }
 }

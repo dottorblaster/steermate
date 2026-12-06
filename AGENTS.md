@@ -16,6 +16,11 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 - The extension connects out to the daemon over a Unix domain socket. Pi processes must survive daemon failure.
 - Use explicit registration for live sessions. Session files are history, not evidence of a running agent.
 - Route commands by live `instanceId`, `sessionId`, and session generation; reject stale targets.
+- The Pi adapter must use documented Pi APIs. Never answer arbitrary TUI prompts or simulate terminal input.
+- Enablement, session registration, sharing, and remote control are distinct. Sharing defaults to off; control requires sharing.
+- Snapshots use Pi's active session projection, never direct JSONL parsing. Keep snapshots bounded and omit image bytes, credentials, and arbitrary custom details.
+- Agent idle state is authoritative only at `agent_settled`, not `agent_end`.
+- Remote prompts must not expand Pi slash commands or templates. Steering/follow-up use native `deliverAs`; abort uses `ctx.abort()`.
 - The protocol package stays independent of React, Node networking, and Pi runtime modules.
 - Distribution is one npm package (`steermate`) containing the extension, daemon, and compiled web assets.
 - Installing the package must not enable remote access or start background processes.
@@ -46,5 +51,6 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 
 - Verify Pi APIs and event names against the installed upstream version before use.
 - Current verified baseline: Pi 1.8.0, Node.js >=22.19.0.
+- Real RPC smoke tests must load the built extension, register `/steermate`, exercise enable/share/unshare, verify session replacement cleanup, and keep Pi operational. Do not require model credentials for CI.
 - Record compatibility findings and limitations in [docs/architecture.md](./docs/architecture.md).
 - Prefer documented public APIs such as the extension API, `SessionManager` reads, and RPC/SDK surfaces.

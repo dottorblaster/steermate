@@ -4,6 +4,8 @@ export * from "./errors.js";
 export * from "./events.js";
 export * from "./framing.js";
 export * from "./identity.js";
+export * from "./snapshot.js";
+export * from "./json.js";
 export * from "./version.js";
 export * from "./versionSchema.js";
 export * from "./writeQueue.js";

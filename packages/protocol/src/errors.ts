@@ -28,6 +28,12 @@ export const WireErrorCodeSchema = z.enum([
   "stale_session_generation",
   "command_not_available",
   "heartbeat_timeout",
+  "sharing_disabled",
+  "control_disabled",
+  "session_not_active",
+  "agent_busy",
+  "agent_idle",
+  "snapshot_too_large",
 ]);
 
 export type WireErrorCode = z.infer<typeof WireErrorCodeSchema>;

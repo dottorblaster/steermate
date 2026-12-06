@@ -53,6 +53,8 @@ export const SessionInfoSchema = z
     cwd: z.string().min(1).max(4096),
     name: z.string().min(1).max(200).optional(),
     model: z.string().min(1).max(256).optional(),
+    modelProvider: z.string().min(1).max(200).optional(),
+    modelId: z.string().min(1).max(200).optional(),
     state: SessionStateSchema,
     startedAt: TimestampSchema,
     lastActivityAt: TimestampSchema,

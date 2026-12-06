@@ -15,21 +15,34 @@ import {
   ProtocolError,
   RequestIdSchema,
   formatProtocolVersion,
+  getCommandDefinition,
   isCommandType,
   isCompatibleProtocolVersion,
   parseCommandResult,
   type Command,
+  type CommandResultOfType,
   type ConnectionId,
   type EventEnvelope,
   type HandshakeRequest,
   type PeerRole,
   type RequestId,
+  type ResponseEnvelope,
 } from "@steermate/protocol";
 
 import { ServerConnection, type ServerConnectionCallbacks } from "./connection.js";
 
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 export const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
+export const DEFAULT_SERVER_REQUEST_TIMEOUT_MS = 5_000;
+
+interface PendingServerRequest {
+  requestId: RequestId;
+  connectionId: string;
+  commandType: Command["type"];
+  resolve: (value: unknown) => void;
+  reject: (error: ProtocolError) => void;
+  timer: NodeJS.Timeout;
+}
 
 export interface IpcRequestContext {
   connectionId: ConnectionId;
@@ -54,6 +67,7 @@ export interface IpcServerOptions {
   maxWriteQueueBytes?: number;
   handshakeTimeoutMs?: number;
   closeTimeoutMs?: number;
+  requestTimeoutMs?: number;
   onRequest?: IpcRequestHandler;
   onEvent?: IpcEventHandler;
   onConnection?: (connectionId: ConnectionId, role: PeerRole) => void;
@@ -70,6 +84,7 @@ export class IpcServer {
   private readonly options: IpcServerOptions;
   private readonly connections = new Map<string, ServerConnection>();
   private readonly handshakeTimers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private server: NetServer | undefined;
   private startPromise: Promise<void> | undefined;
   private closePromise: Promise<void> | undefined;
@@ -95,6 +110,10 @@ export class IpcServer {
       "handshakeTimeoutMs",
     );
     assertPositiveInteger(options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS, "closeTimeoutMs");
+    assertPositiveInteger(
+      options.requestTimeoutMs ?? DEFAULT_SERVER_REQUEST_TIMEOUT_MS,
+      "requestTimeoutMs",
+    );
 
     if (maxBufferBytes < maxFrameBytes) {
       throw new RangeError("maxBufferBytes must be greater than or equal to maxFrameBytes");
@@ -143,6 +162,88 @@ export class IpcServer {
 
     connection.destroy();
     return true;
+  }
+
+  request<TCommand extends Command>(
+    connectionId: ConnectionId | string,
+    command: TCommand,
+    options: { timeoutMs?: number } = {},
+  ): Promise<CommandResultOfType<TCommand["type"]>> {
+    const connection = this.connections.get(String(connectionId));
+
+    if (!connection || !connection.ready || !connection.isOpen) {
+      return Promise.reject(
+        new ProtocolError("connection_closed", "IPC connection is not available"),
+      );
+    }
+
+    try {
+      getCommandDefinition(command.type).request.parse(command);
+    } catch (error) {
+      return Promise.reject(
+        new ProtocolError("invalid_message", "Invalid outbound command payload", { cause: error }),
+      );
+    }
+
+    const timeoutMs =
+      options.timeoutMs ?? this.options.requestTimeoutMs ?? DEFAULT_SERVER_REQUEST_TIMEOUT_MS;
+    assertPositiveInteger(timeoutMs, "timeoutMs");
+
+    const requestId = RequestIdSchema.parse(randomUUID());
+    const envelope = {
+      type: "request" as const,
+      requestId,
+      timestamp: Date.now(),
+      command,
+    };
+
+    return new Promise<CommandResultOfType<TCommand["type"]>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const pending = this.pendingRequests.get(String(requestId));
+
+        if (!pending) {
+          return;
+        }
+
+        this.pendingRequests.delete(String(requestId));
+        pending.reject(
+          new ProtocolError("request_timeout", `Request timed out after ${timeoutMs} ms`, {
+            requestId,
+          }),
+        );
+      }, timeoutMs);
+
+      timer.unref();
+
+      this.pendingRequests.set(String(requestId), {
+        requestId,
+        connectionId: String(connectionId),
+        commandType: command.type,
+        resolve: (value) => {
+          resolve(value as CommandResultOfType<TCommand["type"]>);
+        },
+        reject,
+        timer,
+      });
+
+      try {
+        if (!connection.send(envelope)) {
+          this.pendingRequests.delete(String(requestId));
+          clearTimeout(timer);
+          reject(
+            new ProtocolError("connection_closed", "IPC connection closed before request send"),
+          );
+        }
+      } catch (error) {
+        this.pendingRequests.delete(String(requestId));
+        clearTimeout(timer);
+        reject(
+          error instanceof ProtocolError
+            ? error
+            : new ProtocolError("internal_error", "Failed to send request", { cause: error }),
+        );
+      }
+    });
   }
 
   sendEvent(connectionId: ConnectionId | string, event: EventEnvelope): boolean {
@@ -382,6 +483,11 @@ export class IpcServer {
       return;
     }
 
+    if (parsed.data.type === "response") {
+      this.handleClientResponse(parsed.data);
+      return;
+    }
+
     if (parsed.data.type === "request") {
       void this.handleRequest(connection, parsed.data.command, parsed.data.requestId);
       return;
@@ -446,6 +552,34 @@ export class IpcServer {
     });
 
     this.options.onConnection?.(connection.id, handshake.role);
+  }
+
+  private handleClientResponse(response: ResponseEnvelope): void {
+    const pending = this.pendingRequests.get(String(response.requestId));
+
+    if (!pending) {
+      return;
+    }
+
+    this.pendingRequests.delete(String(response.requestId));
+    clearTimeout(pending.timer);
+
+    if (!response.ok) {
+      pending.reject(ProtocolError.fromWire(response.error, response.requestId));
+      return;
+    }
+
+    try {
+      const result = parseCommandResult(pending.commandType, response.result);
+      pending.resolve(result);
+    } catch (error) {
+      pending.reject(
+        new ProtocolError("internal_error", "Extension returned an invalid command result", {
+          cause: error,
+          requestId: response.requestId,
+        }),
+      );
+    }
   }
 
   private async handleRequest(
@@ -532,6 +666,7 @@ export class IpcServer {
   private handleConnectionClose(connection: ServerConnection): void {
     this.clearHandshakeTimer(connection.id);
     this.connections.delete(String(connection.id));
+    this.rejectPendingForConnection(String(connection.id), "IPC connection closed");
 
     if (connection.ready) {
       this.options.onDisconnect?.(connection.id);
@@ -558,6 +693,17 @@ export class IpcServer {
 
   private async closeInternal(): Promise<void> {
     this.closing = true;
+
+    for (const pending of this.pendingRequests.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(
+        new ProtocolError("connection_closed", "IPC server is shutting down", {
+          requestId: pending.requestId,
+        }),
+      );
+    }
+
+    this.pendingRequests.clear();
 
     for (const timer of this.handshakeTimers.values()) {
       clearTimeout(timer);
@@ -620,6 +766,22 @@ export class IpcServer {
     }
 
     this.connections.clear();
+  }
+
+  private rejectPendingForConnection(connectionId: string, message: string): void {
+    for (const [requestId, pending] of this.pendingRequests) {
+      if (pending.connectionId !== connectionId) {
+        continue;
+      }
+
+      this.pendingRequests.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.reject(
+        new ProtocolError("connection_closed", message, {
+          requestId: pending.requestId,
+        }),
+      );
+    }
   }
 
   private report(error: ProtocolError, connectionId?: ConnectionId): void {

@@ -309,6 +309,20 @@ describe("daemon runtime", () => {
     expect(reason).toBe("idle");
   });
 
+  it("rejects routed commands for unshared sessions", async () => {
+    const { daemon } = await startDaemon();
+    const client = await connectClient(daemon);
+    const session = makeSession();
+    await register(client, session);
+
+    await expect(
+      daemon.routeCommand({
+        type: "session.snapshot",
+        payload: { target: identityOf(session) },
+      }),
+    ).rejects.toMatchObject({ code: "sharing_disabled" });
+  });
+
   it("rejects commands that are not available over extension IPC", async () => {
     const { daemon } = await startDaemon();
     const client = await connectClient(daemon);

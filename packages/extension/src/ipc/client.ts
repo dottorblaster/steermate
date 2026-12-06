@@ -21,6 +21,7 @@ import {
   type Command,
   type CommandResultOfType,
   type CommandType,
+  type RequestEnvelope,
   type ConnectionId,
   type EventEnvelope,
   type HandshakeResponse,
@@ -34,6 +35,16 @@ export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 
 export type IpcEventListener = (event: EventEnvelope) => Promise<void> | void;
 
+export interface IpcInboundRequestContext {
+  requestId: RequestId;
+  connectionId: ConnectionId | undefined;
+}
+
+export type IpcRequestHandler = (
+  command: Command,
+  context: IpcInboundRequestContext,
+) => Promise<unknown> | unknown;
+
 export interface IpcClientOptions {
   socketPath: string;
   requestTimeoutMs?: number;
@@ -42,6 +53,7 @@ export interface IpcClientOptions {
   maxBufferBytes?: number;
   maxWriteQueueBytes?: number;
   clientInfo?: PeerInfo;
+  onRequest?: IpcRequestHandler;
   onProtocolError?: (error: ProtocolError) => void;
   onListenerError?: (error: unknown, event: EventEnvelope) => void;
   onDisconnect?: (error: ProtocolError | undefined) => void;
@@ -413,6 +425,11 @@ export class IpcClient {
       return;
     }
 
+    if (parsed.data.type === "request") {
+      void this.handleServerRequest(parsed.data);
+      return;
+    }
+
     if (parsed.data.type === "response") {
       this.handleResponse(parsed.data);
       return;
@@ -483,6 +500,81 @@ export class IpcClient {
     this.connectionIdValue = response.connectionId;
     this.ready = true;
     pending.resolve(response);
+  }
+
+  private async handleServerRequest(request: RequestEnvelope): Promise<void> {
+    const handler = this.options.onRequest;
+
+    if (!handler) {
+      this.sendResponseFailure(
+        request.requestId,
+        new ProtocolError("command_not_available", "No inbound request handler is registered"),
+      );
+      return;
+    }
+
+    try {
+      const result = await handler(request.command, {
+        requestId: request.requestId,
+        connectionId: this.connectionIdValue,
+      });
+      let validated: unknown;
+
+      try {
+        validated = parseCommandResult(request.command.type, result);
+      } catch (error) {
+        throw new ProtocolError(
+          "internal_error",
+          "Inbound request handler returned an invalid result",
+          {
+            cause: error,
+            requestId: request.requestId,
+          },
+        );
+      }
+
+      this.sendEnvelope({
+        type: "response",
+        requestId: request.requestId,
+        timestamp: Date.now(),
+        ok: true,
+        result: validated,
+      });
+    } catch (error) {
+      const protocolError =
+        error instanceof ProtocolError
+          ? error
+          : new ProtocolError("internal_error", "Inbound request handler failed", { cause: error });
+
+      if (!(error instanceof ProtocolError)) {
+        this.reportProtocolError(protocolError);
+      }
+
+      this.sendResponseFailure(request.requestId, protocolError);
+    }
+  }
+
+  private sendResponseFailure(requestId: RequestId, error: ProtocolError): void {
+    try {
+      this.sendEnvelope({
+        type: "response",
+        requestId,
+        timestamp: Date.now(),
+        ok: false,
+        error: error.toWireError(),
+      });
+    } catch (sendError) {
+      if (!(sendError instanceof ProtocolError) || sendError.code !== "connection_closed") {
+        this.reportProtocolError(
+          sendError instanceof ProtocolError
+            ? sendError
+            : new ProtocolError("internal_error", "Failed to send request response", {
+                cause: sendError,
+                requestId,
+              }),
+        );
+      }
+    }
   }
 
   private handleResponse(response: ResponseEnvelope): void {

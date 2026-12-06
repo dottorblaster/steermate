@@ -4,23 +4,23 @@ The protocol is shared by the extension, daemon, and web client. It is transport
 
 ## Status
 
-Phase 2 builds on the Phase 1 extension-to-daemon transport:
+Phase 3 builds on the Phase 1/2 transport with native Pi integration:
 
 - Major/minor protocol version negotiation.
 - Handshake, request, response, event, and protocol-error envelopes.
-- Extension and future browser command contracts.
+- Extension and browser-facing command contracts.
 - Session identity, metadata, daemon identity, and lifecycle schemas.
-- Structured wire errors.
-- Bounded NDJSON framing.
-- Unix socket server and client transports.
 - Registration ownership, generation handling, and heartbeat contracts.
-- Additive `daemon.info` command.
+- Sharing and remote-control flags.
+- Normalized conversation snapshots and agent, message, tool, and interaction events.
+- Bidirectional requests over the extension IPC transport.
+- Structured wire errors and bounded NDJSON framing.
 
-The browser WebSocket transport, authentication, event replay, Pi event forwarding, and actual Pi command execution remain later phases. Snapshot contracts currently carry session metadata and a sequence watermark; conversation entry payloads will be added when the verified Pi event mapping is implemented.
+The browser HTTP/WebSocket transport, authentication, browser event replay, and browser UI remain later phases. The internal daemon command router and extension command execution path are implemented and tested.
 
 ## Version negotiation
 
-The protocol identity is `steermate`. The current version is `1.1`.
+The protocol identity is `steermate`. The current version is `1.2`.
 
 ```typescript
 interface ProtocolVersion {
@@ -41,7 +41,7 @@ Different major versions, a newer client minor, duplicate handshakes, and non-ex
 
 The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-Phase 2 adds `daemon.info` and new structured error codes without changing the Phase 1 registration result. A `1.0` client can therefore still connect to a `1.1` server, while a `1.1` client rejects a server that only supports `1.0`.
+Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 adds snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. These are additive within major version 1. A `1.1` client can connect to a `1.2` server, while a `1.2` client rejects a server that only supports an older minor.
 
 ## Wire format
 
@@ -84,7 +84,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 1 },
+  "version": { "major": 1, "minor": 2 },
   "role": "extension",
   "client": { "name": "steermate-extension", "version": "0.1.0" }
 }
@@ -98,7 +98,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 1 },
+  "version": { "major": 1, "minor": 2 },
   "role": "extension",
   "connectionId": "af7d3c77-1a8b-4eb6-ab77-04e6f64d7a86"
 }
@@ -211,15 +211,16 @@ A successful response means the daemon accepted the command and a handler produc
 
 ### Extension commands
 
-| Command                   | Request payload                        | Result                             |
-| ------------------------- | -------------------------------------- | ---------------------------------- |
-| `extension.register`      | `{ session: SessionInfo }`             | `{ accepted: true, connectionId }` |
-| `extension.unregister`    | `{ target: SessionIdentity }`          | `{ accepted: true }`               |
-| `extension.heartbeat`     | `{ target, observedAt }`               | `{ receivedAt }`                   |
-| `extension.snapshot`      | `{ target }`                           | `{ snapshot: SessionSnapshot }`    |
-| `extension.event`         | `{ event: EventEnvelope }`             | `{ accepted: true }`               |
-| `extension.commandResult` | `{ commandRequestId, status, error? }` | `{ acknowledged: true }`           |
-| `daemon.info`             | `{}`                                   | `{ daemon: DaemonInfo }`           |
+| Command                   | Request payload                        | Result                                |
+| ------------------------- | -------------------------------------- | ------------------------------------- |
+| `extension.register`      | `{ session: SessionInfo }`             | `{ accepted: true, connectionId }`    |
+| `extension.unregister`    | `{ target: SessionIdentity }`          | `{ accepted: true }`                  |
+| `extension.heartbeat`     | `{ target, observedAt }`               | `{ receivedAt }`                      |
+| `extension.snapshot`      | `{ target }`                           | `{ snapshot: SessionSnapshot }`       |
+| `extension.event`         | `{ event: EventEnvelope }`             | `{ accepted: true }`                  |
+| `extension.commandResult` | `{ commandRequestId, status, error? }` | `{ acknowledged: true }`              |
+| `extension.setSharing`    | `{ target, shared, control }`          | `{ accepted: true, shared, control }` |
+| `daemon.info`             | `{}`                                   | `{ daemon: DaemonInfo }`              |
 
 Bare `event` envelopes are the normal live event path. `extension.event` provides an acknowledged request wrapper for cases that require correlation.
 
@@ -248,7 +249,9 @@ interface DaemonInfo {
 - Multiple instances may share a `sessionId`, including instances in the same working directory.
 - Disconnect cleanup removes all registrations owned by the lost connection.
 - Re-registration after reconnect is allowed once the old ownership is cleaned up.
-- `shared` is daemon-internal and defaults to `false`; registry membership does not imply browser visibility.
+- `shared` and `control` default to `false`; registry membership does not imply browser visibility or remote control.
+- `extension.setSharing` updates sharing and control for the owning registration. `control: true` requires `shared: true`.
+- The daemon routes snapshot requests only when `shared` is true, and prompt/steer/follow-up/abort commands only when both `shared` and `control` are true.
 
 ### Heartbeats and liveness
 
@@ -261,7 +264,7 @@ interface DaemonInfo {
 
 ### Browser-facing commands
 
-These contracts are defined for later browser transport but are not handled by the extension IPC server.
+These contracts are defined for browser transport in Phase 4. The internal daemon router already sends them to the owning Pi extension connection.
 
 | Command               | Request payload              | Result                         |
 | --------------------- | ---------------------------- | ------------------------------ |
@@ -281,22 +284,53 @@ Prompts are limited to 64,000 characters. Targets always include `instanceId`, `
 ```typescript
 interface SessionSnapshot {
   session: SessionInfo;
+  branch: { leafId: string | null; entryCount: number };
+  messages: SnapshotMessage[];
   sequenceWatermark: number;
   capturedAt: number;
+  model?: { provider: string; id: string; name?: string };
+  thinkingLevel?: string;
+  truncated: boolean;
 }
 ```
 
-Conversation entries will be added once Pi message mapping is verified.
+Snapshot messages are discriminated DTOs: `user`, `assistant`, `toolResult`, `bash`, `custom`, `compaction`, and `branchSummary`. Content blocks are `text`, `thinking`, `image` metadata, and `toolCall` with sanitized JSON arguments. Image bytes and custom-message details are not transmitted. The extension builds snapshots from Pi's `buildSessionProjection()` and current leaf, so the active branch and compaction boundaries are respected. Oversized text, JSON, message counts, and total payloads are truncated with explicit `truncated` flags.
+
+## Remote command routing
+
+The daemon routes `session.snapshot`, `session.prompt`, `session.steer`, `session.followUp`, and `session.abort` to the extension connection that owns the target instance.
+
+Before routing, the daemon verifies:
+
+- the live `instanceId`,
+- the persistent `sessionId`,
+- the expected `generation`,
+- the registration owner connection,
+- the `shared` flag and, for interactive commands, the `control` flag.
+
+The extension revalidates the target against its active session before invoking Pi. Stale targets are rejected rather than retried. The request/response transport may time out; the daemon does not replay state-changing commands.
+
+Command semantics:
+
+- `session.snapshot`: read-only, requires sharing.
+- `session.prompt`: only when Pi is idle; uses `pi.sendUserMessage()` without slash-command expansion.
+- `session.steer`: only while Pi is running; uses native `sendUserMessage(..., { deliverAs: "steer" })`.
+- `session.followUp`: only while Pi is running; uses native `sendUserMessage(..., { deliverAs: "followUp" })`.
+- `session.abort`: uses `ctx.abort()` when running; idle abort is accepted without calling abort.
+
+Results report `accepted`, not model completion. Steering/follow-up delivery and cancellation settlement remain Pi-controlled.
 
 ## Events
 
 The protocol defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
 
-- `session.state_changed`: `{ state: "idle" | "running" | "waiting" | "disconnected" }`
-- `session.info_changed`: `{ name?, model? }`
-- `session.notice`: `{ level: "info" | "warning" | "error", message }`
+- Session: `session.state_changed`, `session.info_changed`, `session.model_changed`, `session.branch_changed`, `session.notice`.
+- Agent: `agent.started`, `agent.ended`, `agent.settled`.
+- Messages: `message.started`, incremental `message.delta` with `replace: false`, and authoritative `message.completed` with `replace: true`.
+- Tools: `tool.started`, `tool.updated`, `tool.completed`, keyed by native `toolCallId`.
+- Local interaction: `interaction.waiting`, `interaction.resolved`.
 
-Additional agent, message, and tool events will be added after verifying their Pi semantics.
+Events carry the owning instance, session, generation, monotonic sequence, timestamp, and a normalized payload. Sequence gaps indicate lost events; the daemon does not claim reliable replay before Phase 4. `agent_end` does not imply idle; `agent_settled` is the final idle signal.
 
 ## Structured errors
 
@@ -329,6 +363,12 @@ Wire error codes:
 - `stale_session_generation`
 - `command_not_available`
 - `heartbeat_timeout`
+- `sharing_disabled`
+- `control_disabled`
+- `session_not_active`
+- `agent_busy`
+- `agent_idle`
+- `snapshot_too_large`
 
 Wire errors contain only a stable code and a short, safe message. Stack traces, filesystem details, environment values, and underlying Node.js errors remain local. Unexpected handler failures are returned as `internal_error` with a generic message.
 

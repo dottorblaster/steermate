@@ -57,6 +57,34 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Protocol errors expose only a stable error code and a short message. Node.js errors, stack traces, and filesystem details remain local.
 - Malformed JSON, invalid UTF-8, oversized frames, unknown commands, and invalid application messages are rejected without crashing the daemon process.
 
+## Native Pi sharing and control
+
+- The extension starts disabled. Installing Steermate does not enable daemon connectivity or share sessions.
+- Sharing is per active session and is not persisted across Pi restarts.
+- `/steermate enable` establishes daemon connectivity without registering a session.
+- `/steermate share` registers the current session and sets both `shared` and `control`.
+- `/steermate unshare` revokes both and unregisters the session.
+- `shared` permits snapshot reads. `control` is required for prompt, steer, follow-up, and abort. Control cannot be enabled without sharing.
+- The daemon validates the live instance, session ID, generation, connection owner, sharing flag, and control flag before routing a command.
+- The extension revalidates the same identity and permissions against its active Pi context before calling Pi.
+- Commands for stale generations or other instances are rejected, never redirected.
+- Remote prompts call `pi.sendUserMessage()` without slash-command or prompt-template expansion.
+- Remote steering and follow-up use Pi's native queue semantics; they do not claim immediate interruption or guaranteed execution timing.
+- Remote abort calls the documented `ctx.abort()`. It does not terminate the Pi process or the daemon.
+- Remote command results report acceptance, not model completion.
+- Command requests are not automatically replayed after IPC disconnection.
+- The extension does not answer arbitrary extension UI prompts remotely. It reports a waiting state only.
+
+## Snapshot and event data boundaries
+
+- Snapshots use Pi's active `buildSessionProjection()` rather than reading JSONL files or walking the whole session tree.
+- Snapshots omit image bytes, provider credentials, custom-message `details`, and raw Pi internals.
+- Text, JSON tool data, message count, and overall snapshot size are bounded and marked as truncated.
+- Agent, message, and tool events use normalized DTOs and native tool call IDs.
+- Event sequence gaps may indicate events lost during a temporary disconnect. Phase 3 does not claim reliable replay.
+- Event forwarding is disabled unless the session is explicitly shared.
+- Event frames are validated by the daemon against the owning connection, session, generation, and sharing state.
+
 ## Authentication and authorization
 
 - Browser clients authenticate before receiving any live session data.
@@ -110,6 +138,8 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Content Security Policy and Markdown sanitizer selection.
 - Peer credential checks and socket ownership verification.
 - OS-specific runtime directory fallbacks beyond Linux/macOS.
+- Browser authentication and authorization for the Phase 4 command/snapshot routes.
+- Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement.
 - Idle-shutdown policy and its interaction with open browser subscriptions.
 - Rate limiting for IPC clients and command traffic.
 - Threat model review after browser authentication is implemented.

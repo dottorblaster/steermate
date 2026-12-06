@@ -1,0 +1,930 @@
+import { randomUUID } from "node:crypto";
+
+import {
+  InstanceIdSchema,
+  ProtocolError,
+  SessionInfoSchema,
+  WireErrorCodeSchema,
+  type Command,
+  type SessionEvent,
+  type SessionIdentity,
+  type SessionInfo,
+  type SessionSnapshot,
+} from "@steermate/protocol";
+import type {
+  AgentEndEvent as PiAgentEndEvent,
+  AgentSettledEvent as PiAgentSettledEvent,
+  AgentStartEvent as PiAgentStartEvent,
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionContext,
+  MessageEndEvent as PiMessageEndEvent,
+  MessageStartEvent as PiMessageStartEvent,
+  MessageUpdateEvent as PiMessageUpdateEvent,
+  ModelSelectEvent as PiModelSelectEvent,
+  SessionInfoChangedEvent as PiSessionInfoChangedEvent,
+  SessionShutdownEvent as PiSessionShutdownEvent,
+  SessionStartEvent as PiSessionStartEvent,
+  SessionTreeEvent as PiSessionTreeEvent,
+  ToolExecutionEndEvent as PiToolExecutionEndEvent,
+  ToolExecutionStartEvent as PiToolExecutionStartEvent,
+  ToolExecutionUpdateEvent as PiToolExecutionUpdateEvent,
+  UIPromptEndEvent as PiUIPromptEndEvent,
+  UIPromptStartEvent as PiUIPromptStartEvent,
+} from "@earendil-works/pi-coding-agent";
+
+import {
+  DaemonSupervisor,
+  type DaemonSupervisorOptions,
+  type DaemonSupervisorStatus,
+} from "../daemon/supervisor.js";
+import { nextSessionGeneration } from "./generation.js";
+import {
+  buildSessionSnapshot,
+  messageIdentity,
+  normalizeAgentMessage,
+  normalizeJson,
+  normalizeToolOutcome,
+} from "./normalize.js";
+
+export interface SteermatePiExtensionOptions {
+  supervisorOptions?: Partial<DaemonSupervisorOptions>;
+}
+
+export interface SteermatePiExtensionStatus {
+  enabled: boolean;
+  shared: boolean;
+  control: boolean;
+  session?: SessionInfo;
+  supervisor?: DaemonSupervisorStatus;
+  lastError?: { code: string; message: string };
+}
+
+interface ActiveSession {
+  ctx: ExtensionContext;
+  session: SessionInfo;
+  branchLeafId: string | null;
+  agentActive: boolean;
+  waitingPrompt: boolean;
+}
+
+export class SteermatePiExtension {
+  private readonly pi: ExtensionAPI;
+  private readonly options: SteermatePiExtensionOptions;
+  private readonly instanceId = InstanceIdSchema.parse(randomUUID());
+  private active: ActiveSession | undefined;
+  private supervisor: DaemonSupervisor | undefined;
+  private enabled = false;
+  private shared = false;
+  private control = false;
+  private shuttingDown = false;
+  private metadataSyncInFlight = false;
+  private metadataSyncPending = false;
+  private lastError: ProtocolError | undefined;
+
+  constructor(pi: ExtensionAPI, options: SteermatePiExtensionOptions = {}) {
+    this.pi = pi;
+    this.options = options;
+  }
+
+  getStatus(): SteermatePiExtensionStatus {
+    return {
+      enabled: this.enabled,
+      shared: this.shared,
+      control: this.control,
+      session: this.active ? cloneSession(this.active.session) : undefined,
+      supervisor: this.supervisor?.status,
+      lastError: this.lastError
+        ? { code: this.lastError.code, message: this.lastError.message }
+        : undefined,
+    };
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    this.active = undefined;
+    this.shared = false;
+    this.control = false;
+    this.enabled = false;
+
+    const supervisor = this.supervisor;
+    this.supervisor = undefined;
+
+    if (supervisor) {
+      await supervisor.stop();
+    }
+
+    this.shuttingDown = false;
+  }
+
+  register(): void {
+    this.pi.on("session_start", (event, ctx) => {
+      this.onSessionStart(event, ctx);
+    });
+    this.pi.on("session_shutdown", async (event, ctx) => {
+      await this.onSessionShutdown(event, ctx);
+    });
+    this.pi.on("session_info_changed", (event, ctx) => {
+      this.onSessionInfoChanged(event, ctx);
+    });
+    this.pi.on("session_tree", (event, ctx) => {
+      this.onSessionTree(event, ctx);
+    });
+    this.pi.on("model_select", (event, ctx) => {
+      this.onModelSelect(event, ctx);
+    });
+    this.pi.on("agent_start", (event, ctx) => {
+      this.onAgentStart(event, ctx);
+    });
+    this.pi.on("agent_end", (event, ctx) => {
+      this.onAgentEnd(event, ctx);
+    });
+    this.pi.on("agent_settled", (event, ctx) => {
+      this.onAgentSettled(event, ctx);
+    });
+    this.pi.on("ui_prompt_start", (event, ctx) => {
+      this.onUiPromptStart(event, ctx);
+    });
+    this.pi.on("ui_prompt_end", (event, ctx) => {
+      this.onUiPromptEnd(event, ctx);
+    });
+    this.pi.on("message_start", (event, ctx) => {
+      this.onMessageStart(event, ctx);
+    });
+    this.pi.on("message_update", (event, ctx) => {
+      this.onMessageUpdate(event, ctx);
+    });
+    this.pi.on("message_end", (event, ctx) => {
+      this.onMessageEnd(event, ctx);
+    });
+    this.pi.on("tool_execution_start", (event) => {
+      this.onToolExecutionStart(event);
+    });
+    this.pi.on("tool_execution_update", (event) => {
+      this.onToolExecutionUpdate(event);
+    });
+    this.pi.on("tool_execution_end", (event) => {
+      this.onToolExecutionEnd(event);
+    });
+
+    this.pi.registerCommand("steermate", {
+      description: "Control Steermate connectivity and session sharing",
+      handler: async (args, ctx) => {
+        await this.handleCommand(args, ctx);
+      },
+    });
+  }
+
+  private onSessionStart(event: PiSessionStartEvent, ctx: ExtensionContext): void {
+    this.shuttingDown = false;
+    const previous = this.active;
+
+    if (previous) {
+      this.shared = false;
+      this.control = false;
+      this.active = undefined;
+
+      if (this.supervisor) {
+        void this.supervisor.clearSession();
+      }
+    }
+
+    const generation = nextSessionGeneration();
+    const session = this.createSessionInfo(ctx, generation);
+    const branchLeafId = ctx.sessionManager.getLeafId();
+    this.active = {
+      ctx,
+      session,
+      branchLeafId,
+      agentActive: !ctx.isIdle(),
+      waitingPrompt: false,
+    };
+
+    this.refreshState();
+    this.updateStatusIndicator(ctx);
+
+    if (
+      event.reason === "reload" ||
+      event.reason === "new" ||
+      event.reason === "resume" ||
+      event.reason === "fork"
+    ) {
+      this.shared = false;
+      this.control = false;
+    }
+  }
+
+  private async onSessionShutdown(
+    _event: PiSessionShutdownEvent,
+    ctx: ExtensionContext,
+  ): Promise<void> {
+    ctx.ui.setStatus("steermate", undefined);
+    await this.shutdown();
+  }
+
+  private onSessionInfoChanged(event: PiSessionInfoChangedEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    if (event.name) {
+      active.session.name = event.name;
+    } else {
+      delete active.session.name;
+    }
+
+    this.scheduleMetadataSync();
+    this.sendEvent(
+      event.name
+        ? { type: "session.info_changed", name: event.name }
+        : { type: "session.info_changed" },
+    );
+  }
+
+  private onSessionTree(event: PiSessionTreeEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.generation = nextSessionGeneration();
+    active.branchLeafId = event.newLeafId;
+    active.session.lastActivityAt = Date.now();
+
+    if (this.shared && this.supervisor) {
+      void this.supervisor.updateSession(cloneSession(active.session));
+    }
+
+    this.scheduleMetadataSync();
+    this.sendEvent({
+      type: "session.branch_changed",
+      leafId: event.newLeafId,
+      previousLeafId: event.oldLeafId,
+    });
+  }
+
+  private onModelSelect(event: PiModelSelectEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.modelProvider = event.model.provider;
+    active.session.modelId = event.model.id;
+    active.session.model = event.model.name || event.model.id;
+
+    this.scheduleMetadataSync();
+    this.sendEvent({
+      type: "session.model_changed",
+      provider: event.model.provider,
+      id: event.model.id,
+      ...(event.model.name ? { name: event.model.name } : {}),
+    });
+  }
+
+  private onAgentStart(_event: PiAgentStartEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.agentActive = true;
+    active.session.lastActivityAt = Date.now();
+    this.refreshState();
+    this.scheduleMetadataSync();
+    this.sendEvent({ type: "agent.started" });
+    this.updateStatusIndicator();
+  }
+
+  private onAgentEnd(event: PiAgentEndEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.lastActivityAt = Date.now();
+    this.scheduleMetadataSync();
+    this.sendEvent({ type: "agent.ended", messageCount: event.messages.length });
+  }
+
+  private onAgentSettled(event: PiAgentSettledEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.agentActive = false;
+    active.session.lastActivityAt = Date.now();
+    this.refreshState();
+    this.scheduleMetadataSync();
+    this.sendEvent({ type: "agent.settled", aborted: event.aborted });
+    this.updateStatusIndicator();
+  }
+
+  private onUiPromptStart(event: PiUIPromptStartEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.waitingPrompt = true;
+    this.refreshState();
+    this.scheduleMetadataSync();
+    this.sendEvent({
+      type: "interaction.waiting",
+      kind: event.kind,
+      ...(event.title ? { title: event.title } : {}),
+    });
+    this.updateStatusIndicator();
+  }
+
+  private onUiPromptEnd(event: PiUIPromptEndEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.waitingPrompt = false;
+    this.refreshState();
+    this.scheduleMetadataSync();
+    this.sendEvent({
+      type: "interaction.resolved",
+      kind: event.kind,
+      ...(event.title ? { title: event.title } : {}),
+    });
+    this.updateStatusIndicator();
+  }
+
+  private onMessageStart(event: PiMessageStartEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.lastActivityAt = Date.now();
+    this.scheduleMetadataSync();
+
+    if (!this.shared) {
+      return;
+    }
+
+    const message = normalizeAgentMessage(event.message);
+
+    if (message) {
+      this.sendEvent({ type: "message.started", message });
+    }
+  }
+
+  private onMessageUpdate(event: PiMessageUpdateEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    const messageId = messageIdentity(event.message);
+    const assistantEvent = event.assistantMessageEvent;
+
+    if (!messageId) {
+      return;
+    }
+
+    if (assistantEvent.type === "text_delta") {
+      this.sendEvent({
+        type: "message.delta",
+        messageId,
+        contentIndex: assistantEvent.contentIndex,
+        block: "text",
+        delta: assistantEvent.delta,
+        replace: false,
+      });
+      return;
+    }
+
+    if (assistantEvent.type === "thinking_delta") {
+      this.sendEvent({
+        type: "message.delta",
+        messageId,
+        contentIndex: assistantEvent.contentIndex,
+        block: "thinking",
+        delta: assistantEvent.delta,
+        replace: false,
+      });
+      return;
+    }
+
+    if (assistantEvent.type === "toolcall_delta") {
+      this.sendEvent({
+        type: "message.delta",
+        messageId,
+        contentIndex: assistantEvent.contentIndex,
+        block: "toolCall",
+        delta: assistantEvent.delta,
+        replace: false,
+      });
+    }
+  }
+
+  private onMessageEnd(event: PiMessageEndEvent, _ctx: ExtensionContext): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.lastActivityAt = Date.now();
+    this.scheduleMetadataSync();
+
+    if (!this.shared) {
+      return;
+    }
+
+    const message = normalizeAgentMessage(event.message);
+
+    if (message) {
+      this.sendEvent({ type: "message.completed", message, replace: true });
+    }
+  }
+
+  private onToolExecutionStart(event: PiToolExecutionStartEvent): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.lastActivityAt = Date.now();
+    this.scheduleMetadataSync();
+
+    if (!this.shared) {
+      return;
+    }
+
+    const args = normalizeJson(event.args);
+    this.sendEvent({
+      type: "tool.started",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      arguments: args.value,
+      ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
+      ...(args.truncated ? { truncated: true } : {}),
+    });
+  }
+
+  private onToolExecutionUpdate(event: PiToolExecutionUpdateEvent): void {
+    if (!this.active || !this.shared) {
+      return;
+    }
+
+    const outcome = normalizeToolOutcome(event.partialResult);
+    this.sendEvent({
+      type: "tool.updated",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      content: outcome.content,
+      ...(outcome.details !== undefined ? { details: outcome.details } : {}),
+      ...(outcome.truncated ? { truncated: true } : {}),
+    });
+  }
+
+  private onToolExecutionEnd(event: PiToolExecutionEndEvent): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    active.session.lastActivityAt = Date.now();
+    this.scheduleMetadataSync();
+
+    if (!this.shared) {
+      return;
+    }
+
+    const outcome = normalizeToolOutcome(event.result);
+    this.sendEvent({
+      type: "tool.completed",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      content: outcome.content,
+      ...(outcome.details !== undefined ? { details: outcome.details } : {}),
+      isError: event.isError,
+      ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+      ...(outcome.truncated ? { truncated: true } : {}),
+    });
+  }
+
+  private createSessionInfo(ctx: ExtensionContext, generation: number): SessionInfo {
+    const now = Date.now();
+    const model = ctx.model;
+    const name = ctx.sessionManager.getSessionName() ?? this.pi.getSessionName();
+
+    return SessionInfoSchema.parse({
+      instanceId: this.instanceId,
+      sessionId: ctx.sessionManager.getSessionId(),
+      generation,
+      pid: process.pid,
+      cwd: ctx.sessionManager.getCwd() || ctx.cwd,
+      ...(name ? { name } : {}),
+      ...(model ? { model: model.name || model.id } : {}),
+      ...(model ? { modelProvider: model.provider, modelId: model.id } : {}),
+      state: ctx.isIdle() ? "idle" : "running",
+      startedAt: now,
+      lastActivityAt: now,
+    });
+  }
+
+  private refreshState(): void {
+    const active = this.active;
+
+    if (!active) {
+      return;
+    }
+
+    const nextState = active.waitingPrompt ? "waiting" : active.agentActive ? "running" : "idle";
+
+    if (active.session.state !== nextState) {
+      active.session.state = nextState;
+      this.sendEvent({ type: "session.state_changed", state: nextState });
+    }
+  }
+
+  private scheduleMetadataSync(): void {
+    if (!this.active || !this.shared || !this.enabled || !this.supervisor) {
+      return;
+    }
+
+    if (this.metadataSyncInFlight) {
+      this.metadataSyncPending = true;
+      return;
+    }
+
+    this.metadataSyncInFlight = true;
+    void this.runMetadataSync();
+  }
+
+  private async runMetadataSync(): Promise<void> {
+    try {
+      do {
+        this.metadataSyncPending = false;
+        const active = this.active;
+
+        if (!active || !this.shared || !this.enabled || !this.supervisor) {
+          return;
+        }
+
+        await this.supervisor.updateSession(cloneSession(active.session));
+      } while (this.metadataSyncPending);
+    } catch (error) {
+      this.lastError =
+        error instanceof ProtocolError
+          ? error
+          : new ProtocolError("internal_error", "Metadata synchronization failed", {
+              cause: error,
+            });
+    } finally {
+      this.metadataSyncInFlight = false;
+    }
+  }
+
+  private sendEvent(event: SessionEvent): boolean {
+    if (!this.active || !this.shared || !this.enabled || !this.supervisor) {
+      return false;
+    }
+
+    return this.supervisor.sendEvent(event);
+  }
+
+  private ensureSupervisor(): DaemonSupervisor {
+    if (this.supervisor) {
+      return this.supervisor;
+    }
+
+    this.supervisor = new DaemonSupervisor({
+      autoStart: true,
+      clientInfo: { name: "steermate-extension" },
+      daemonLogLevel: "info",
+      ...this.options.supervisorOptions,
+      onRequest: (command) => this.handleRemoteCommand(command),
+      onStateChange: (status) => {
+        this.onSupervisorStateChange(status);
+      },
+      onError: (error) => {
+        this.lastError = error;
+      },
+    });
+
+    return this.supervisor;
+  }
+
+  private onSupervisorStateChange(status: DaemonSupervisorStatus): void {
+    if (status.lastError) {
+      const code = WireErrorCodeSchema.safeParse(status.lastError.code);
+
+      this.lastError = new ProtocolError(
+        code.success ? code.data : "internal_error",
+        status.lastError.message,
+      );
+    } else if (status.state === "connected") {
+      this.lastError = undefined;
+    }
+
+    this.updateStatusIndicator();
+  }
+
+  private async enable(): Promise<void> {
+    if (this.enabled) {
+      return;
+    }
+
+    const supervisor = this.ensureSupervisor();
+
+    try {
+      await supervisor.start();
+      this.enabled = true;
+      this.lastError = undefined;
+      this.updateStatusIndicator();
+    } catch (error) {
+      this.supervisor = undefined;
+      this.enabled = false;
+      throw error;
+    }
+  }
+
+  private async disable(): Promise<void> {
+    this.enabled = false;
+    this.shared = false;
+    this.control = false;
+
+    const supervisor = this.supervisor;
+    this.supervisor = undefined;
+
+    if (supervisor) {
+      try {
+        await supervisor.clearSession();
+      } catch {
+        this.lastError = new ProtocolError("internal_error", "Failed to unregister the session");
+      }
+
+      await supervisor.stop();
+    }
+
+    this.updateStatusIndicator();
+  }
+
+  private async share(): Promise<void> {
+    if (!this.enabled) {
+      throw new ProtocolError("connection_closed", "Steermate is not enabled");
+    }
+
+    const active = this.active;
+
+    if (!active) {
+      throw new ProtocolError("session_not_active", "No active Pi session is available");
+    }
+
+    const supervisor = this.ensureSupervisor();
+    await supervisor.start(cloneSession(active.session));
+    await supervisor.setSharing(true, true);
+    this.shared = true;
+    this.control = true;
+    this.lastError = undefined;
+    this.scheduleMetadataSync();
+    this.updateStatusIndicator();
+  }
+
+  private async unshare(): Promise<void> {
+    this.shared = false;
+    this.control = false;
+
+    if (this.supervisor) {
+      try {
+        await this.supervisor.setSharing(false, false);
+      } catch (error) {
+        this.lastError =
+          error instanceof ProtocolError
+            ? error
+            : new ProtocolError("internal_error", "Failed to update sharing state", {
+                cause: error,
+              });
+      }
+
+      await this.supervisor.clearSession();
+    }
+
+    this.updateStatusIndicator();
+  }
+
+  private handleRemoteCommand(command: Command): unknown {
+    const active = this.active;
+
+    if (this.shuttingDown || !active) {
+      throw new ProtocolError("session_not_active", "No active Pi session is available");
+    }
+
+    if (!this.shared) {
+      throw new ProtocolError("sharing_disabled", "The active session is not shared");
+    }
+
+    switch (command.type) {
+      case "session.snapshot": {
+        this.requireTarget(command.payload.target, false);
+        return { snapshot: this.snapshot() };
+      }
+
+      case "session.prompt": {
+        this.requireTarget(command.payload.target, true);
+
+        if (!active.ctx.isIdle()) {
+          throw new ProtocolError("agent_busy", "The agent is currently running");
+        }
+
+        this.pi.sendUserMessage(command.payload.message);
+        return { status: "accepted", message: "Prompt accepted by Pi" };
+      }
+
+      case "session.steer": {
+        this.requireTarget(command.payload.target, true);
+
+        if (active.ctx.isIdle()) {
+          throw new ProtocolError("agent_idle", "Steering requires a running agent");
+        }
+
+        this.pi.sendUserMessage(command.payload.message, { deliverAs: "steer" });
+        return { status: "accepted", message: "Steering message queued by Pi" };
+      }
+
+      case "session.followUp": {
+        this.requireTarget(command.payload.target, true);
+
+        if (active.ctx.isIdle()) {
+          throw new ProtocolError("agent_idle", "Follow-up delivery requires a running agent");
+        }
+
+        this.pi.sendUserMessage(command.payload.message, { deliverAs: "followUp" });
+        return { status: "accepted", message: "Follow-up message queued by Pi" };
+      }
+
+      case "session.abort": {
+        this.requireTarget(command.payload.target, true);
+
+        if (active.ctx.isIdle()) {
+          return { status: "accepted", message: "Agent is already idle" };
+        }
+
+        active.ctx.abort();
+        return {
+          status: "accepted",
+          message: "Abort requested; the agent may not have settled yet",
+        };
+      }
+
+      default:
+        throw new ProtocolError(
+          "command_not_available",
+          `Command ${command.type} is not available to the Pi extension`,
+        );
+    }
+  }
+
+  private requireTarget(target: SessionIdentity, requiresControl: boolean): void {
+    const active = this.active;
+
+    if (!active) {
+      throw new ProtocolError("session_not_active", "No active Pi session is available");
+    }
+
+    if (target.instanceId !== active.session.instanceId) {
+      throw new ProtocolError("invalid_session_identity", "Target instance is not active");
+    }
+
+    if (target.sessionId !== active.session.sessionId) {
+      throw new ProtocolError("invalid_session_identity", "Target session is not active");
+    }
+
+    if (target.generation !== active.session.generation) {
+      throw new ProtocolError("stale_session_generation", "Target session generation is stale");
+    }
+
+    if (requiresControl && !this.control) {
+      throw new ProtocolError("control_disabled", "Remote control is not enabled");
+    }
+  }
+
+  private snapshot(): SessionSnapshot {
+    const active = this.active;
+
+    if (!active) {
+      throw new ProtocolError("session_not_active", "No active Pi session is available");
+    }
+
+    try {
+      return buildSessionSnapshot({
+        session: cloneSession(active.session),
+        sessionManager: active.ctx.sessionManager,
+        sequenceWatermark: this.supervisor?.currentSequence ?? 0,
+        capturedAt: Date.now(),
+      });
+    } catch (error) {
+      throw new ProtocolError("internal_error", "Failed to build the session snapshot", {
+        cause: error,
+      });
+    }
+  }
+
+  private async handleCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
+    const [command] = args.trim().split(/\s+/, 1);
+    const action = command?.toLowerCase() || "status";
+
+    try {
+      switch (action) {
+        case "enable":
+          await this.enable();
+          ctx.ui.notify("Steermate enabled. The current session is not shared.", "info");
+          break;
+        case "disable":
+          await this.disable();
+          ctx.ui.notify("Steermate disabled.", "info");
+          break;
+        case "share":
+          await this.share();
+          ctx.ui.notify("The current Pi session is shared with Steermate.", "info");
+          break;
+        case "unshare":
+          await this.unshare();
+          ctx.ui.notify("The current Pi session is no longer shared.", "info");
+          break;
+        case "status":
+          ctx.ui.notify(this.statusText(), "info");
+          break;
+        default:
+          ctx.ui.notify("Usage: /steermate [enable|disable|status|share|unshare]", "warning");
+      }
+
+      this.updateStatusIndicator(ctx);
+    } catch (error) {
+      const protocolError =
+        error instanceof ProtocolError
+          ? error
+          : new ProtocolError("internal_error", "Steermate command failed", { cause: error });
+      this.lastError = protocolError;
+      ctx.ui.notify(`Steermate: ${protocolError.message}`, "error");
+      this.updateStatusIndicator(ctx);
+    }
+  }
+
+  private statusText(): string {
+    const active = this.active;
+    const supervisor = this.supervisor;
+    const status = supervisor?.status;
+    const lines = [
+      `Steermate: ${this.enabled ? "enabled" : "disabled"}`,
+      `Connection: ${status?.state ?? "not started"}`,
+      `Daemon: ${status?.daemon ? `pid ${status.daemon.pid}, ${status.daemon.instanceId}` : "unavailable"}`,
+      `Session: ${active ? `${active.session.sessionId} (generation ${active.session.generation})` : "none"}`,
+      `Sharing: ${this.shared ? "shared" : "not shared"}${this.shared ? `, control ${this.control ? "on" : "off"}` : ""}`,
+    ];
+
+    if (this.lastError) {
+      lines.push(`Last error: ${this.lastError.code}: ${this.lastError.message}`);
+    }
+
+    return lines.join("\n");
+  }
+
+  private updateStatusIndicator(ctx?: ExtensionContext): void {
+    const target = ctx ?? this.active?.ctx;
+
+    if (!target) {
+      return;
+    }
+
+    if (!this.enabled) {
+      target.ui.setStatus("steermate", undefined);
+      return;
+    }
+
+    const state = this.supervisor?.status.state ?? "starting";
+    const sharing = this.shared ? " · shared" : "";
+    target.ui.setStatus("steermate", `steermate: ${state}${sharing}`);
+  }
+}
+
+function cloneSession(session: SessionInfo): SessionInfo {
+  return { ...session };
+}
+
+export default function steermate(pi: ExtensionAPI): void {
+  const extension = new SteermatePiExtension(pi);
+  extension.register();
+}

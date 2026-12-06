@@ -1,9 +1,13 @@
 import {
+  EventEnvelopeSchema,
   ProtocolError,
   SessionInfoSchema,
+  type Command,
   type ConnectionId,
   type DaemonInfo,
   type PeerInfo,
+  type SessionEvent,
+  type SessionIdentity,
   type SessionInfo,
 } from "@steermate/protocol";
 import {
@@ -35,6 +39,7 @@ export interface DaemonSupervisorStatus {
   reconnectAttempts: number;
   heartbeatCount: number;
   lastHeartbeatAt?: number;
+  sharing: { shared: boolean; control: boolean };
   lastError?: SupervisorLastError;
 }
 
@@ -56,6 +61,7 @@ export interface DaemonSupervisorOptions {
   idleShutdownTimeoutMs?: number;
   clientInfo?: PeerInfo;
   random?: () => number;
+  onRequest?: (command: Command) => Promise<unknown> | unknown;
   onStateChange?: (status: DaemonSupervisorStatus) => void;
   onError?: (error: ProtocolError) => void;
 }
@@ -91,6 +97,9 @@ export class DaemonSupervisor {
   private heartbeatInFlight = false;
   private heartbeatCountValue = 0;
   private lastHeartbeatAtValue: number | undefined;
+  private sharingValue = { shared: false, control: false };
+  private sequenceValue = 0;
+  private sequenceIdentityValue: string | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectAttemptsValue = 0;
   private reconnectInFlight = false;
@@ -137,6 +146,7 @@ export class DaemonSupervisor {
       reconnectAttempts: this.reconnectAttemptsValue,
       heartbeatCount: this.heartbeatCountValue,
       lastHeartbeatAt: this.lastHeartbeatAtValue,
+      sharing: { ...this.sharingValue },
       lastError: this.lastErrorValue,
     };
   }
@@ -170,7 +180,13 @@ export class DaemonSupervisor {
   }
 
   async updateSession(session: SessionInfo): Promise<void> {
-    this.sessionValue = SessionInfoSchema.parse(session);
+    const nextSession = SessionInfoSchema.parse(session);
+
+    if (this.sessionValue && identityKey(this.sessionValue) !== identityKey(nextSession)) {
+      this.resetSequence();
+    }
+
+    this.sessionValue = nextSession;
 
     if (this.state !== "connected" || !this.client) {
       return;
@@ -183,6 +199,93 @@ export class DaemonSupervisor {
       this.handleConnectionFailure(error);
       throw error;
     }
+  }
+
+  async setSharing(shared: boolean, control: boolean): Promise<void> {
+    if (!shared && control) {
+      throw new ProtocolError(
+        "registration_conflict",
+        "Remote control cannot be enabled without sharing",
+      );
+    }
+
+    this.sharingValue = { shared, control };
+
+    if (!this.client || !this.sessionValue || !this.isConnectedValue()) {
+      return;
+    }
+
+    try {
+      await this.sendSharingRequest();
+    } catch (error) {
+      this.handleConnectionFailure(error);
+      throw error;
+    }
+  }
+
+  async clearSession(): Promise<void> {
+    const client = this.client;
+    const session = this.sessionValue;
+
+    this.stopHeartbeat();
+    this.sessionValue = undefined;
+    this.sharingValue = { shared: false, control: false };
+    this.resetSequence();
+
+    if (!client || !session) {
+      return;
+    }
+
+    try {
+      await client.request({
+        type: "extension.unregister",
+        payload: { target: identityOf(session) },
+      });
+    } catch (error) {
+      const protocolError = toProtocolError(error);
+
+      if (protocolError.code !== "connection_closed") {
+        this.report(protocolError);
+      }
+    }
+  }
+
+  sendEvent(event: SessionEvent): boolean {
+    if (!this.client || !this.sessionValue || !this.sharingValue.shared) {
+      return false;
+    }
+
+    const session = this.sessionValue;
+    const identity = identityKey(session);
+
+    if (this.sequenceIdentityValue !== identity) {
+      this.sequenceIdentityValue = identity;
+      this.sequenceValue = 0;
+    }
+
+    this.sequenceValue += 1;
+
+    try {
+      const envelope = EventEnvelopeSchema.parse({
+        type: "event",
+        instanceId: session.instanceId,
+        sessionId: session.sessionId,
+        generation: session.generation,
+        sequence: this.sequenceValue,
+        timestamp: Date.now(),
+        event,
+      });
+
+      this.client.sendEvent(envelope);
+      return true;
+    } catch (error) {
+      this.handleConnectionFailure(error);
+      return false;
+    }
+  }
+
+  get currentSequence(): number {
+    return this.sequenceValue;
   }
 
   async stop(): Promise<void> {
@@ -269,6 +372,7 @@ export class DaemonSupervisor {
       requestTimeoutMs: this.requestTimeoutMs,
       handshakeTimeoutMs: this.handshakeTimeoutMs,
       clientInfo: this.options.clientInfo,
+      onRequest: this.options.onRequest,
       onProtocolError: (error) => {
         this.report(error);
       },
@@ -375,6 +479,34 @@ export class DaemonSupervisor {
       type: "extension.register",
       payload: { session: this.sessionValue },
     });
+
+    if (this.sharingValue.shared) {
+      await this.sendSharingRequest();
+    }
+  }
+
+  private async sendSharingRequest(): Promise<void> {
+    if (!this.client || !this.sessionValue) {
+      return;
+    }
+
+    await this.client.request({
+      type: "extension.setSharing",
+      payload: {
+        target: identityOf(this.sessionValue),
+        shared: this.sharingValue.shared,
+        control: this.sharingValue.control,
+      },
+    });
+  }
+
+  private isConnectedValue(): boolean {
+    return this.state === "connected" && this.client !== undefined;
+  }
+
+  private resetSequence(): void {
+    this.sequenceValue = 0;
+    this.sequenceIdentityValue = undefined;
   }
 
   private startHeartbeat(): void {
@@ -566,6 +698,8 @@ export class DaemonSupervisor {
     this.daemonInfoValue = undefined;
     this.connectionIdValue = undefined;
     this.sessionValue = undefined;
+    this.sharingValue = { shared: false, control: false };
+    this.resetSequence();
   }
 
   private clearReconnectTimer(): void {
@@ -651,4 +785,16 @@ function isUnavailableError(error: ProtocolError): boolean {
 
   const code = (error.cause as NodeJS.ErrnoException).code;
   return code === "ENOENT" || code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE";
+}
+
+function identityOf(session: SessionInfo): SessionIdentity {
+  return {
+    instanceId: session.instanceId,
+    sessionId: session.sessionId,
+    generation: session.generation,
+  };
+}
+
+function identityKey(session: SessionInfo): string {
+  return `${session.instanceId}:${session.sessionId}:${session.generation}`;
 }

@@ -1,6 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
+export { default, SteermatePiExtension, type SteermatePiExtensionStatus } from "./pi/extension.js";
 export * from "./daemon/index.js";
 export * from "./ipc/index.js";
-
-export default function steermateExtension(_pi: ExtensionAPI): void {}
+export * from "./pi/normalize.js";

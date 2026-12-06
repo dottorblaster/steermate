@@ -21,12 +21,13 @@ Pi process + Steermate extension (one or more)
 ### Pi extension
 
 - Runs inside each Pi process that opts in.
-- Registers the live process and active session with the daemon.
-- Translates selected Pi lifecycle events into Steermate protocol events.
-- Produces bounded session snapshots.
-- Receives remote commands and maps them to documented Pi APIs.
-- Reconnects with bounded exponential backoff and re-registers the newest session state.
-- Cleans up socket resources on `session_shutdown`.
+- Uses a thin Pi adapter, a session-state adapter, and the existing `DaemonSupervisor`.
+- Registers the live process only when enabled and explicitly shares the current session.
+- Translates selected Pi lifecycle, agent, message, tool, and interaction events into stable Steermate DTOs.
+- Produces branch- and compaction-aware snapshots from Pi's `buildSessionProjection()`.
+- Receives remote commands and maps them to `pi.sendUserMessage()`, native steering/follow-up delivery, `ctx.abort()`, and snapshot reads.
+- Reconnects with bounded exponential backoff and re-registers the newest session plus sharing state.
+- Cleans up socket resources and session-bound contexts on `session_shutdown`.
 
 The extension must not create agent loops, own conversation state, or block Pi execution on network delivery.
 
@@ -36,7 +37,8 @@ The extension must not create agent loops, own conversation state, or block Pi e
 - Resolves XDG runtime directories or a private temporary fallback.
 - Maintains an in-memory registry of registered live sessions with connection ownership.
 - Tracks heartbeat liveness and removes stale registrations.
-- Routes commands by live instance and session generation.
+- Routes commands by live instance, session generation, connection ownership, sharing, and control permissions.
+- Sends correlated requests to the owning extension connection and validates normalized events against the current registration.
 - Maintains bounded per-session event buffers for reconnect recovery in later phases.
 - Authenticates and authorizes browser clients in later phases.
 - Supports graceful signal shutdown and optional idle shutdown.
@@ -46,7 +48,7 @@ The extension must not create agent loops, own conversation state, or block Pi e
 
 - Shared Zod schemas and inferred TypeScript types.
 - Major/minor version negotiation and discriminated envelope unions.
-- Session identities, extension/browser command contracts, stable event bodies, and structured wire errors.
+- Session identities, sharing metadata, extension/browser command contracts, snapshot DTOs, normalized event bodies, and structured wire errors.
 - Reusable NDJSON framing and a bounded outbound write queue.
 - No dependency on React, Node networking, or Pi runtime modules.
 
@@ -56,7 +58,7 @@ The extension must not create agent loops, own conversation state, or block Pi e
 - `@steermate/extension` owns the reusable `IpcClient`: connection establishment, handshake, request correlation, per-request timeouts, event subscriptions, and disconnect handling.
 - Both transports use the protocol package for framing, validation, error types, and limits.
 - Each connection is bounded by maximum frame size, maximum buffered input, and a maximum outbound queue. Slow consumers are disconnected rather than buffered without limit.
-- Phase 1 provides the transport. Phase 2 adds daemon lifecycle, runtime paths, singleton locking, the session registry, heartbeats, idle shutdown, and extension-side reconnection. Browser transport is not implemented.
+- Phase 1 provides the transport. Phase 2 adds daemon lifecycle, runtime paths, singleton locking, the session registry, heartbeats, idle shutdown, and extension-side reconnection. Phase 3 adds native Pi lifecycle adaptation, snapshots, event forwarding, remote command execution, sharing controls, and native Pi commands. Browser transport is not implemented.
 
 ### Web application
 
@@ -136,7 +138,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.1` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.2` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
@@ -144,7 +146,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - Closing or losing a connection rejects all outstanding requests with `connection_closed`.
 - Server command handlers return command-specific results that are validated by the protocol schemas before transmission. Handler exceptions become safe failed responses.
 - Bare event envelopes carry `instanceId`, `sessionId`, `generation`, `sequence`, and `timestamp`. Sequence enforcement and replay are deferred.
-- Snapshots currently contain session metadata, a sequence watermark, and a capture timestamp. Conversation entries will follow the verified Pi mapping in Phase 3.
+- Snapshot DTOs contain session metadata, active leaf, ordered normalized messages, model/thinking metadata, a sequence watermark, and explicit truncation state. Phase 3 builds them from Pi’s active session projection.
 - The IPC socket is created with mode `0600`. The caller must provide a socket path in a protected directory, normally `0700`. Peer credentials are not separately verified; access relies on filesystem permissions.
 
 ## Phase 2 lifecycle decisions
@@ -164,6 +166,36 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - Signal handlers are installed after successful startup. Termination during the startup window may leave a lock and socket that the next daemon validates and recovers.
 - The extension uses `node:child_process` with `shell: false`, a detached process, and a resolved daemon entry point. It prefers an explicit Node executable, then `STEERMATE_NODE_EXECUTABLE`, then a Node-like `process.execPath`, then `node`/`nodejs` on PATH.
 - Windows is unsupported for daemon IPC. Standalone Pi installations without an accessible Node.js executable can run the daemon manually but cannot auto-start it. This is documented as a runtime limitation.
+
+## Phase 3 Pi integration decisions
+
+- The real extension factory only registers lifecycle handlers and the `/steermate` command. It starts no daemon, socket, or heartbeat in the factory.
+- `SteermatePiExtension` separates Pi event adaptation, session state, snapshot normalization, and daemon supervision.
+- A new extension runtime gets a new `instanceId`. Session generations come from a process-wide monotonic counter and increase on session start and branch/tree navigation, so commands from an older binding are rejected.
+- `session_start` records the Pi session ID, cwd, name, model provider/id, PID, state, and timestamps without starting network work. The extension stays disabled until `/steermate enable`.
+- `session_shutdown` invalidates the active context before stopping the supervisor. The next extension runtime starts disabled; enablement and sharing are intentionally not persisted across Pi restarts.
+- Sharing defaults to off. `/steermate enable` establishes daemon connectivity without registering a session. `/steermate share` registers the current session and sets shared/control. `/steermate unshare` sets both off and unregisters. `/steermate disable` stops the connection.
+- `shared` allows snapshot reads. `control` allows prompt, steer, follow-up, and abort. Control cannot be enabled without sharing.
+- Remote prompts use `pi.sendUserMessage()` and never expand slash commands/templates. Steering and follow-up require a running agent and use native `deliverAs`. Idle steering/follow-up is rejected explicitly; ordinary idle prompts use ordinary user-message semantics.
+- Agent state is `waiting` when a blocking local UI prompt is active, otherwise `running` while the agent loop is active, otherwise `idle`. `agent_end` does not mark idle; `agent_settled` does.
+- Snapshots use `buildSessionProjection()` and the current leaf, preserving active-branch and compaction semantics. They normalize user, assistant, tool result, bash, custom, compaction, and branch-summary messages. Image bytes and custom-message details are omitted; text and tool JSON are bounded.
+- Streaming messages emit full start/completed DTOs plus `replace: false` deltas. Completed messages are authoritative replacements.
+- Tool events use Pi's native `toolCallId`; no arrival-order association is used.
+- Event sequence numbers are per session generation. Events are not buffered or replayed in Phase 3; transport failures may create sequence gaps.
+- The extension emits events and metadata updates without awaiting network work in hot event paths. Metadata sync is coalesced to one in-flight update plus one pending update.
+- The daemon sends commands to extensions through correlated server-initiated requests; the extension revalidates the active instance/session/generation and sharing permissions before executing.
+
+## Verified Phase 3 Pi compatibility
+
+Verified against `@earendil-works/pi-coding-agent` 1.8.0 and its installed declarations:
+
+- `pi.on`, `pi.registerCommand`, `pi.sendUserMessage`, `pi.getSessionName`, and the documented extension context methods are available.
+- `session_start` reasons are `startup`, `reload`, `new`, `resume`, and `fork`; `session_shutdown` covers `quit`, `reload`, `new`, `resume`, and `fork`.
+- `session_info_changed`, `session_tree`, `model_select`, `agent_start`, `agent_end`, `agent_settled`, `ui_prompt_start`, `ui_prompt_end`, message lifecycle, and tool execution events are available.
+- `ctx.sessionManager.buildSessionProjection()` provides compaction-aware active-branch entries and model context; `getLeafId()` provides branch identity.
+- `pi.sendUserMessage(content, options)` returns `void`. `deliverAs` supports `steer` and `followUp`; no delivery receipt is available.
+- `ctx.abort()` returns `void`; `ctx.isIdle()` is available for state validation.
+- Real Pi RPC smoke tests loaded the built extension, registered `/steermate`, enabled/shared/unshared, survived session replacement, and demonstrated two independent real Pi processes sharing one daemon.
 
 ## Daemon configuration
 
@@ -189,8 +221,9 @@ Run the daemon directly with `node <daemon-entry>` when debugging or when automa
 
 ## Provisional decisions
 
-- The extension package still has a no-op Pi factory. The reusable IPC client, daemon launcher, and reconnecting supervisor exist, but Pi lifecycle integration begins in Phase 3.
-- The daemon executable, runtime resolution, singleton locking, session registry, heartbeat sweep, idle shutdown, and structured logging are implemented.
-- Browser transport, authentication, Pi event forwarding, and remote steering remain later phases.
+- The extension package now has a real Pi factory, native lifecycle/event adaptation, snapshots, sharing, and remote command execution.
+- The daemon executable, runtime resolution, singleton locking, session registry, heartbeat sweep, idle shutdown, structured logging, command routing, and extension event validation are implemented.
+- Browser transport, browser authentication, event replay, and the web UI remain later phases.
+- Remote prompt/steer/follow-up/abort behavior is mock- and socket-integration-tested. Real live-model delivery was not exercised because CI and the smoke environment do not require model credentials.
 - Authentication will use secure cookies by default; long-lived browser credentials must not be stored in local storage.
 - The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.

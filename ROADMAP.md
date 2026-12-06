@@ -70,21 +70,27 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 3 — Pi integration
 
-- [ ] Implement the Pi extension lifecycle.
-- [ ] Implement extension registration.
-- [ ] Implement explicit session sharing and revocation.
-- [ ] Implement session metadata extraction.
-- [ ] Implement session snapshots.
-- [ ] Forward native agent lifecycle events.
-- [ ] Forward streaming message events.
-- [ ] Forward tool execution events.
-- [ ] Implement ordinary prompt delivery.
-- [ ] Implement steering.
-- [ ] Implement queued follow-up delivery.
-- [ ] Implement cancellation.
-- [ ] Handle session switches and reloads.
-- [ ] Implement core Pi commands.
-- [ ] Test with multiple real native Pi processes.
+- [x] Implement the Pi extension lifecycle.
+- [x] Implement extension registration.
+- [x] Implement explicit session sharing and revocation.
+- [x] Implement session metadata extraction.
+- [x] Implement session snapshots.
+- [x] Forward native agent lifecycle events.
+- [x] Forward streaming message events.
+- [x] Forward tool execution events.
+- [x] Implement ordinary prompt delivery.
+- [x] Implement steering.
+- [x] Implement queued follow-up delivery.
+- [x] Implement cancellation.
+- [x] Handle session switches and reloads.
+- [x] Implement core Pi commands.
+- [x] Test with multiple real native Pi processes.
+- [x] Implement bidirectional daemon-to-extension command routing.
+- [x] Add sharing and control authorization to the registry and router.
+- [x] Add normalized snapshot, event, and sharing protocol contracts.
+- [x] Add mock Pi adapter, snapshot, routing, and event tests.
+- [x] Add real Pi RPC smoke tests for extension loading, sharing, and session replacement.
+- [x] Add a two-process real Pi smoke test with one daemon.
 
 ## Phase 4 — Browser transport and security
 
@@ -175,3 +181,17 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added 132 passing tests across protocol, framing, IPC, runtime paths, locking, registry, daemon runtime, configuration, logging, and supervisor recovery.
 - Verified the Phase 2 cross-process demo: concurrent clients produced one daemon, two mock sessions registered and heartbeated, one client was killed and cleaned up, the daemon was killed and restarted, the survivor reconnected and re-registered, and the final socket/lock were removed.
 - No Pi lifecycle integration, session snapshots, event forwarding, steering, browser transport, authentication, or web features exist yet.
+
+### 2026-12-06 — Phase 3
+
+- Implemented the real Pi 1.8.0 extension factory, session lifecycle adaptation, process-wide generation tracking, metadata synchronization, branch/tree handling, and native `/steermate` commands.
+- Implemented explicit enablement, share/unshare, and remote-control authorization. Enablement and sharing default off and are not persisted across Pi restarts.
+- Implemented compaction- and branch-aware snapshots from `buildSessionProjection()`, with normalized user/assistant/tool/bash/custom/compaction/branch-summary DTOs and bounded text/JSON payloads.
+- Implemented normalized agent, message streaming, tool execution, model, branch, and local interaction events with per-generation sequence numbers.
+- Implemented daemon-to-extension correlated requests and Pi-native prompt, steering, follow-up, abort, and snapshot execution.
+- Implemented daemon routing validation for instance, session, generation, connection ownership, sharing, and control permissions.
+- Added protocol `1.2` additive snapshot/event/sharing/model contracts and bidirectional request envelopes.
+- Added 157 passing tests across protocol, IPC, daemon lifecycle, registry, supervisor, mock Pi integration, snapshots, event forwarding, routing, and sharing.
+- Real Pi 1.8.0 RPC smoke test passed: extension loaded, `/steermate` registered, status/enable/share/unshare/disable worked, a daemon crash was recovered and the session re-registered, session replacement cleaned up, Pi remained operational, and the daemon stopped cleanly.
+- Real two-process Pi smoke test passed: two independent Pi 1.8.0 processes shared one daemon, registered independently, one unshared, and both exited cleanly.
+- Live-model delivery of remote prompts, steering, follow-ups, and cancellation settlement remains untested without provider credentials. Browser transport, authentication, event replay, and the web UI remain future work.

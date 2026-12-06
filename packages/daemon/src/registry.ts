@@ -15,6 +15,7 @@ export interface RegisteredSession {
   lastHeartbeatAt: number;
   heartbeatCount: number;
   shared: boolean;
+  control: boolean;
 }
 
 export interface RegisterSessionResult {
@@ -88,6 +89,7 @@ export class SessionRegistry {
       lastHeartbeatAt: now,
       heartbeatCount: 0,
       shared: false,
+      control: false,
     };
 
     this.records.set(validatedSession.instanceId, record);
@@ -160,6 +162,43 @@ export class SessionRegistry {
     record.lastHeartbeatAt = now;
     record.heartbeatCount += 1;
     return { record: cloneRecord(record), receivedAt: now };
+  }
+
+  setSharing(
+    connectionId: ConnectionId,
+    target: SessionIdentity,
+    shared: boolean,
+    control: boolean,
+    now = this.now(),
+  ): RegisteredSession {
+    const validatedTarget = SessionIdentitySchema.parse(target);
+    const record = this.requireOwnedRecord(connectionId, validatedTarget);
+
+    if (validatedTarget.sessionId !== record.session.sessionId) {
+      throw new ProtocolError(
+        "invalid_session_identity",
+        "Sharing target session does not match the registration",
+      );
+    }
+
+    if (validatedTarget.generation !== record.session.generation) {
+      throw new ProtocolError(
+        "stale_session_generation",
+        "Sharing target generation does not match the registration",
+      );
+    }
+
+    if (!shared && control) {
+      throw new ProtocolError(
+        "registration_conflict",
+        "Remote control cannot be enabled without sharing",
+      );
+    }
+
+    record.shared = shared;
+    record.control = control;
+    record.updatedAt = now;
+    return cloneRecord(record);
   }
 
   removeConnection(connectionId: ConnectionId): RegisteredSession[] {

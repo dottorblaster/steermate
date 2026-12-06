@@ -112,6 +112,40 @@ describe("session registry", () => {
     );
   });
 
+  it("updates sharing permissions with ownership and generation validation", () => {
+    const registry = new SessionRegistry();
+    const session = makeSession();
+    registry.register(connection("connection-a"), session, 1_000);
+
+    const updated = registry.setSharing(
+      connection("connection-a"),
+      identityOf(session),
+      true,
+      true,
+      2_000,
+    );
+    expect(updated.shared).toBe(true);
+    expect(updated.control).toBe(true);
+
+    expect(() =>
+      registry.setSharing(connection("connection-b"), identityOf(session), true, true, 3_000),
+    ).toThrowError(expect.objectContaining({ code: "registration_owner_mismatch" }));
+
+    expect(() =>
+      registry.setSharing(
+        connection("connection-a"),
+        { ...identityOf(session), generation: 1 },
+        true,
+        true,
+        3_000,
+      ),
+    ).toThrowError(expect.objectContaining({ code: "stale_session_generation" }));
+
+    expect(() =>
+      registry.setSharing(connection("connection-a"), identityOf(session), false, true, 3_000),
+    ).toThrowError(expect.objectContaining({ code: "registration_conflict" }));
+  });
+
   it("unregisters only the owning connection and matching identity", () => {
     const registry = new SessionRegistry();
     const session = makeSession();

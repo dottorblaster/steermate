@@ -9,7 +9,7 @@ import {
   ServerMessageSchema,
 } from "./envelopes.js";
 import { ProtocolError } from "./errors.js";
-import { EventEnvelopeSchema } from "./events.js";
+import { EventEnvelopeSchema, SessionEventSchema } from "./events.js";
 import { PROTOCOL_NAME, PROTOCOL_VERSION } from "./version.js";
 
 const session = {
@@ -124,6 +124,76 @@ describe("protocol envelopes", () => {
     ).toEqual({ accepted: true, connectionId: "connection-1" });
 
     expect(() => parseCommandResult("extension.register", { accepted: true })).toThrow();
+  });
+
+  it("supports client responses and server-initiated requests", () => {
+    const response = {
+      type: "response",
+      requestId: "request-9",
+      timestamp: 1_700_000_000_000,
+      ok: true,
+      result: { receivedAt: 1_700_000_000_000 },
+    };
+    const request = {
+      type: "request",
+      requestId: "request-10",
+      timestamp: 1_700_000_000_000,
+      command: { type: "daemon.info", payload: {} },
+    };
+
+    expect(ClientMessageSchema.parse(response).type).toBe("response");
+    expect(ServerMessageSchema.parse(request).type).toBe("request");
+  });
+
+  it("parses normalized agent, message, tool, and interaction events", () => {
+    expect(SessionEventSchema.parse({ type: "agent.started" }).type).toBe("agent.started");
+    expect(
+      SessionEventSchema.parse({
+        type: "message.delta",
+        messageId: "assistant:1",
+        contentIndex: 0,
+        block: "text",
+        delta: "hi",
+        replace: false,
+      }),
+    ).toMatchObject({ type: "message.delta", replace: false });
+    expect(
+      SessionEventSchema.parse({
+        type: "tool.completed",
+        toolCallId: "call-1",
+        toolName: "read",
+        content: [{ type: "text", text: "done" }],
+        isError: false,
+      }),
+    ).toMatchObject({ type: "tool.completed", toolCallId: "call-1" });
+    expect(
+      SessionEventSchema.parse({
+        type: "interaction.waiting",
+        kind: "confirm",
+        title: "Continue?",
+      }),
+    ).toMatchObject({ type: "interaction.waiting", kind: "confirm" });
+  });
+
+  it("parses sharing updates and daemon.info commands", () => {
+    expect(
+      parseCommandResult("extension.setSharing", {
+        accepted: true,
+        shared: true,
+        control: true,
+      }),
+    ).toEqual({ accepted: true, shared: true, control: true });
+
+    expect(
+      CommandSchema.parse({
+        type: "extension.setSharing",
+        payload: {
+          target: { instanceId: "instance-1", sessionId: "session-1", generation: 1 },
+          shared: true,
+          control: true,
+        },
+      }).type,
+    ).toBe("extension.setSharing");
   });
 
   it("parses the daemon.info command and lifecycle metadata", () => {

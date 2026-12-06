@@ -11,6 +11,7 @@ import {
   SequenceSchema,
   TimestampSchema,
 } from "./identity.js";
+import { SessionSnapshotSchema } from "./snapshot.js";
 
 export const CommandStatusSchema = z.enum([
   "received",
@@ -24,16 +25,6 @@ export const CommandStatusSchema = z.enum([
 export type CommandStatus = z.infer<typeof CommandStatusSchema>;
 
 export const MAX_PROMPT_CHARS = 64_000;
-
-export const SessionSnapshotSchema = z
-  .object({
-    session: SessionInfoSchema,
-    sequenceWatermark: SequenceSchema,
-    capturedAt: TimestampSchema,
-  })
-  .strict();
-
-export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 
 export const CommandExecutionResultSchema = z
   .object({
@@ -117,6 +108,22 @@ export const ExtensionCommandResultPayloadSchema = z
 export const ExtensionCommandResultResultSchema = z
   .object({
     acknowledged: z.literal(true),
+  })
+  .strict();
+
+export const ExtensionSetSharingPayloadSchema = z
+  .object({
+    target: SessionIdentitySchema,
+    shared: z.boolean(),
+    control: z.boolean(),
+  })
+  .strict();
+
+export const ExtensionSetSharingResultSchema = z
+  .object({
+    accepted: z.literal(true),
+    shared: z.boolean(),
+    control: z.boolean(),
   })
   .strict();
 
@@ -242,6 +249,12 @@ const extensionCommandResult = defineCommand(
 
 const daemonInfo = defineCommand("daemon.info", DaemonInfoPayloadSchema, DaemonInfoResultSchema);
 
+const extensionSetSharing = defineCommand(
+  "extension.setSharing",
+  ExtensionSetSharingPayloadSchema,
+  ExtensionSetSharingResultSchema,
+);
+
 const sessionsList = defineCommand(
   "sessions.list",
   SessionsListPayloadSchema,
@@ -297,6 +310,7 @@ const extensionCommandRequests = [
   extensionSnapshot.request,
   extensionEvent.request,
   extensionCommandResult.request,
+  extensionSetSharing.request,
   daemonInfo.request,
 ] as const;
 
@@ -330,6 +344,7 @@ export const commandDefinitions = {
   [extensionSnapshot.type]: extensionSnapshot,
   [extensionEvent.type]: extensionEvent,
   [extensionCommandResult.type]: extensionCommandResult,
+  [extensionSetSharing.type]: extensionSetSharing,
   [daemonInfo.type]: daemonInfo,
   [sessionsList.type]: sessionsList,
   [sessionSubscribe.type]: sessionSubscribe,

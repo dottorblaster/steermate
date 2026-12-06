@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { IpcServer, type IpcServerOptions } from "@steermate/daemon";
 import { IpcClient, type IpcClientOptions } from "@steermate/extension";
 import {
+  DaemonInfoSchema,
   NdjsonDecoder,
   PROTOCOL_NAME,
   PROTOCOL_VERSION,
@@ -401,6 +402,87 @@ describe("IPC server and client", () => {
     await waitFor(() => received !== undefined, 2_000, "client event delivery");
     expect(received?.instanceId).toBe(session.instanceId);
     expect(received?.event.type).toBe("session.notice");
+  });
+
+  it("supports server-initiated requests with client handlers", async () => {
+    const { server, socketPath } = await startServer();
+    const daemon = DaemonInfoSchema.parse({
+      instanceId: "daemon-test",
+      pid: process.pid,
+      startedAt: 1,
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    const client = await connectClient(socketPath, {
+      onRequest: (command) => {
+        if (command.type !== "daemon.info") {
+          throw new ProtocolError("command_not_available", "Unexpected command");
+        }
+
+        return { daemon };
+      },
+    });
+
+    const result = await server.request(requireConnectionId(client.connectionId), {
+      type: "daemon.info",
+      payload: {},
+    });
+
+    expect(result.daemon.instanceId).toBe(daemon.instanceId);
+  });
+
+  it("rejects a server-initiated request when the client handler throws", async () => {
+    const { server, socketPath } = await startServer();
+    const client = await connectClient(socketPath, {
+      onRequest: () => {
+        throw new ProtocolError("invalid_session_identity", "No session");
+      },
+    });
+
+    await expect(
+      server.request(requireConnectionId(client.connectionId), {
+        type: "daemon.info",
+        payload: {},
+      }),
+    ).rejects.toMatchObject({ code: "invalid_session_identity" });
+  });
+
+  it("times out and rejects server-initiated requests on disconnect", async () => {
+    const { server, socketPath } = await startServer();
+    let handlerStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    const client = await connectClient(socketPath, {
+      onRequest: () => {
+        handlerStarted?.();
+        return new Promise(() => undefined);
+      },
+    });
+    const connectionId = requireConnectionId(client.connectionId);
+
+    await expect(
+      server.request(connectionId, { type: "daemon.info", payload: {} }, { timeoutMs: 30 }),
+    ).rejects.toMatchObject({ code: "request_timeout" });
+
+    await started;
+    const pending = server.request(connectionId, { type: "daemon.info", payload: {} });
+    const rejection = expect(pending).rejects.toMatchObject({ code: "connection_closed" });
+    await client.close();
+    await rejection;
+  });
+
+  it("rejects a client response with an invalid command result", async () => {
+    const { server, socketPath } = await startServer();
+    const client = await connectClient(socketPath, {
+      onRequest: () => ({ daemon: { invalid: true } }),
+    });
+
+    await expect(
+      server.request(requireConnectionId(client.connectionId), {
+        type: "daemon.info",
+        payload: {},
+      }),
+    ).rejects.toMatchObject({ code: "internal_error" });
   });
 
   it("stops delivering events after a listener unsubscribes", async () => {
