@@ -47,20 +47,26 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 2 — Daemon lifecycle and session registry
 
-- [ ] Implement runtime directory resolution.
-- [ ] Implement singleton daemon startup.
-- [ ] Implement startup locking.
-- [ ] Implement stale socket recovery.
-- [ ] Implement detached daemon spawning.
-- [ ] Implement daemon readiness detection.
-- [ ] Implement session registration.
-- [ ] Implement session deregistration.
-- [ ] Implement heartbeat and stale connection detection.
-- [ ] Implement extension reconnection.
-- [ ] Implement graceful shutdown.
-- [ ] Implement idle shutdown.
-- [ ] Test concurrent daemon startup.
-- [ ] Test daemon restart recovery.
+- [x] Implement runtime directory resolution.
+- [x] Implement singleton daemon startup.
+- [x] Implement startup locking.
+- [x] Implement stale socket recovery.
+- [x] Implement detached daemon spawning.
+- [x] Implement daemon readiness detection.
+- [x] Implement session registration.
+- [x] Implement session deregistration.
+- [x] Implement heartbeat and stale connection detection.
+- [x] Implement extension reconnection.
+- [x] Implement graceful shutdown.
+- [x] Implement idle shutdown.
+- [x] Test concurrent daemon startup.
+- [x] Test daemon restart recovery.
+- [x] Implement validated daemon configuration and secure runtime fallback.
+- [x] Implement the standalone daemon entry point and structured logging.
+- [x] Implement registry ownership, metadata updates, and generation rules.
+- [x] Implement the reusable extension launcher and reconnecting supervisor.
+- [x] Add the Phase 2 cross-process integration demonstration.
+- [x] Document runtime directories, lifecycle behavior, registry rules, and compatibility limits.
 
 ## Phase 3 — Pi integration
 
@@ -157,3 +163,15 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added 70 passing tests across protocol, framing, write-queue, and real Unix socket integration suites.
 - Verified the cross-process demo: two independent Node.js processes completed a handshake, registration request/response, server event, and clean exit.
 - No daemon lifecycle management, session registry, Pi lifecycle integration, browser transport, authentication, or remote command execution exists yet.
+
+### 2026-12-06 — Phase 2
+
+- Implemented secure runtime path resolution with XDG and private temporary fallback, ownership and permission validation, and isolated test paths.
+- Implemented an atomically acquired daemon lock with dead-holder recovery, live-holder protection, and stale socket probing/recovery.
+- Implemented a standalone daemon entry point, detached launcher, readiness polling, structured bounded logging, graceful signal shutdown, and optional idle shutdown.
+- Implemented the in-memory session registry with connection ownership, metadata updates, monotonic generations, unregistration, disconnect cleanup, and heartbeat expiry.
+- Implemented the extension connection supervisor with bounded exponential backoff, heartbeats, re-registration, session updates while disconnected, and cancellation on stop.
+- Added protocol `daemon.info`, daemon identity metadata, and structured registry/lifecycle errors as additive `1.1` changes.
+- Added 132 passing tests across protocol, framing, IPC, runtime paths, locking, registry, daemon runtime, configuration, logging, and supervisor recovery.
+- Verified the Phase 2 cross-process demo: concurrent clients produced one daemon, two mock sessions registered and heartbeated, one client was killed and cleaned up, the daemon was killed and restarted, the survivor reconnected and re-registered, and the final socket/lock were removed.
+- No Pi lifecycle integration, session snapshots, event forwarding, steering, browser transport, authentication, or web features exist yet.

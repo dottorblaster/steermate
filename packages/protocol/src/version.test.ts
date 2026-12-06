@@ -33,7 +33,12 @@ describe("protocol version", () => {
   });
 
   it("rejects a newer minor version", () => {
-    expect(isCompatibleProtocolVersion({ major: 1, minor: 1 })).toBe(false);
+    expect(
+      isCompatibleProtocolVersion({
+        major: PROTOCOL_VERSION_MAJOR,
+        minor: PROTOCOL_VERSION_MINOR + 1,
+      }),
+    ).toBe(false);
   });
 
   it("rejects a different major version", () => {

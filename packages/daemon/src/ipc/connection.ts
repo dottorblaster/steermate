@@ -17,6 +17,11 @@ export interface ServerConnectionCallbacks {
   onFramingError: (connection: ServerConnection, error: ProtocolError) => void;
   onTransportError: (connection: ServerConnection, error: Error) => void;
   onBackpressureOverflow: (connection: ServerConnection, error: ProtocolError) => void;
+  onProtocolError?: (
+    connection: ServerConnection,
+    error: ProtocolError,
+    requestId?: string,
+  ) => void;
   onClose: (connection: ServerConnection) => void;
 }
 
@@ -95,6 +100,8 @@ export class ServerConnection {
       return;
     }
 
+    this.notifyProtocolError(error, requestId);
+
     try {
       this.writer.enqueue(this.encodeProtocolError(error, requestId));
     } catch {
@@ -107,6 +114,7 @@ export class ServerConnection {
       return;
     }
 
+    this.notifyProtocolError(error, requestId);
     this.closing = true;
     this.decoder.reset();
     this.writer.clear();
@@ -152,6 +160,17 @@ export class ServerConnection {
       requestId,
       error: error.toWireError(),
     });
+  }
+
+  private notifyProtocolError(error: ProtocolError, requestId?: string): void {
+    try {
+      this.callbacks.onProtocolError?.(this, error, requestId);
+    } catch {
+      this.callbacks.onTransportError(
+        this,
+        new ProtocolError("internal_error", "Protocol-error handler failed", { cause: error }),
+      );
+    }
   }
 
   private handleData = (chunk: Buffer): void => {

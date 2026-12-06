@@ -31,7 +31,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@steermate/protocol": "workspace:*"
+    "@steermate/protocol": "workspace:*",
+    "@steermate/daemon": "workspace:*"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

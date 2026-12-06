@@ -78,6 +78,9 @@ importers:
 
   packages/extension:
     dependencies:
+      '@steermate/daemon':
+        specifier: workspace:*
+        version: link:../daemon
       '@steermate/protocol':
         specifier: workspace:*
         version: link:../protocol

@@ -25,19 +25,21 @@ Pi process + Steermate extension (one or more)
 - Translates selected Pi lifecycle events into Steermate protocol events.
 - Produces bounded session snapshots.
 - Receives remote commands and maps them to documented Pi APIs.
-- Reconnects with bounded exponential backoff.
+- Reconnects with bounded exponential backoff and re-registers the newest session state.
 - Cleans up socket resources on `session_shutdown`.
 
 The extension must not create agent loops, own conversation state, or block Pi execution on network delivery.
 
 ### Daemon
 
-- Owns the per-user Unix socket and browser-facing HTTP/WebSocket listener.
-- Maintains an in-memory registry of registered live sessions.
+- Owns the per-user runtime directory, singleton lock, Unix socket, and future browser listener.
+- Resolves XDG runtime directories or a private temporary fallback.
+- Maintains an in-memory registry of registered live sessions with connection ownership.
+- Tracks heartbeat liveness and removes stale registrations.
 - Routes commands by live instance and session generation.
-- Maintains bounded per-session event buffers for reconnect recovery.
-- Authenticates and authorizes browser clients.
-- Serves compiled web assets and WebSocket traffic from one origin.
+- Maintains bounded per-session event buffers for reconnect recovery in later phases.
+- Authenticates and authorizes browser clients in later phases.
+- Supports graceful signal shutdown and optional idle shutdown.
 - Does not persist conversations, spawn Pi sessions, or control Pi agent lifecycles.
 
 ### Protocol
@@ -54,7 +56,7 @@ The extension must not create agent loops, own conversation state, or block Pi e
 - `@steermate/extension` owns the reusable `IpcClient`: connection establishment, handshake, request correlation, per-request timeouts, event subscriptions, and disconnect handling.
 - Both transports use the protocol package for framing, validation, error types, and limits.
 - Each connection is bounded by maximum frame size, maximum buffered input, and a maximum outbound queue. Slow consumers are disconnected rather than buffered without limit.
-- Phase 1 does not implement daemon lifecycle management, a session registry, reconnection loops, or browser transport.
+- Phase 1 provides the transport. Phase 2 adds daemon lifecycle, runtime paths, singleton locking, the session registry, heartbeats, idle shutdown, and extension-side reconnection. Browser transport is not implemented.
 
 ### Web application
 
@@ -89,19 +91,21 @@ The daemon never replays state-changing browser commands automatically. Request 
 
 ## Daemon lifecycle
 
-The planned lifecycle is:
+The implemented Phase 2 lifecycle is:
 
-1. Resolve the per-user runtime directory and socket path.
-2. Try to connect to an existing daemon.
-3. If absent, acquire a startup lock.
-4. Recheck for a daemon after acquiring the lock.
-5. Spawn the packaged daemon detached with ignored stdio.
-6. Wait for readiness with a bounded timeout.
-7. Perform the protocol handshake and register opted-in sessions.
+1. Resolve and validate the per-user runtime directory.
+2. Acquire the singleton lock with an exclusive lock file.
+3. Probe the daemon socket. A live listener is reused and never unlinked.
+4. Recover a stale socket only after the lock is held.
+5. Bind the Unix socket; atomic socket binding is the final singleton arbiter.
+6. Verify that the lock is still owned by this daemon.
+7. Start the registry, heartbeat sweeper, and optional idle timer.
+8. Serve registration, unregistration, heartbeat, and daemon-info requests.
+9. On shutdown, stop accepting connections, close clients, clear the registry, release the lock, and remove the socket.
 
-The daemon must survive the Pi process that caused its startup, must handle stale socket files, and must not terminate Pi processes during shutdown. Idle shutdown is optional and policy-driven. Linux is the primary target; macOS is desirable. Windows is out of scope for the MVP.
+The lock is owned by the daemon process, not by the client that requested startup. This means a starter process exiting does not leave an active startup lock, while daemon crashes leave recoverable artifacts. Multiple clients may spawn short-lived competing daemon processes, but the lock and socket bind ensure at most one live daemon.
 
-Runtime files follow XDG conventions, with a restrictive runtime directory and socket permissions. Locks and socket files must be cleaned up or recovered safely after crashes.
+Runtime files follow XDG conventions. XDG_RUNTIME_DIR is preferred when set and valid; otherwise a private `steermate-<uid>` directory under the system temporary directory is used. Existing directories are validated for ownership, non-symlink status, and `0700` permissions. The daemon socket is `0600`. Locks and sockets are removed safely during graceful shutdown.
 
 ## Packaging
 
@@ -132,7 +136,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.0` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.1` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
@@ -141,12 +145,52 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - Server command handlers return command-specific results that are validated by the protocol schemas before transmission. Handler exceptions become safe failed responses.
 - Bare event envelopes carry `instanceId`, `sessionId`, `generation`, `sequence`, and `timestamp`. Sequence enforcement and replay are deferred.
 - Snapshots currently contain session metadata, a sequence watermark, and a capture timestamp. Conversation entries will follow the verified Pi mapping in Phase 3.
-- The IPC socket is created with mode `0600`. The caller must provide a socket path in a protected directory, normally `0700`. Peer credentials are not separately verified in Phase 1; access relies on filesystem permissions.
+- The IPC socket is created with mode `0600`. The caller must provide a socket path in a protected directory, normally `0700`. Peer credentials are not separately verified; access relies on filesystem permissions.
+
+## Phase 2 lifecycle decisions
+
+- Runtime paths are resolved by `@steermate/daemon/runtime` and reused by the extension launcher.
+- Explicit test and development runtime directories are supported without global state.
+- XDG_RUNTIME_DIR is used only when absolute and present. A missing, nonexistent, or relative XDG value falls back to the private temporary directory. An unsafe XDG directory causes startup failure rather than a silent downgrade.
+- The daemon lock is an atomically created `0600` file containing pid, start time, and a random nonce. A live holder is never replaced. Dead holders and aged malformed locks are recovered with content rechecks; atomic socket binding is the final protection against duplicate daemons.
+- The daemon probes an existing socket by connecting. A live listener is reused, a refused socket is treated as stale, and unknown probe outcomes cause startup failure rather than deletion.
+- Registration records are keyed by `instanceId` and owned by a `connectionId`. The same connection may update metadata; another connection cannot overwrite a live registration.
+- Session generation is monotonic per instance. A lower generation is rejected, and changing `sessionId` at the same generation is rejected.
+- Multiple instances may share one `sessionId`. `sessionId` is not used as the registry key.
+- Heartbeat defaults are 5 seconds interval, 15 seconds timeout, and 1 second sweep. Heartbeats refresh internal liveness only, never `lastActivityAt`.
+- Disconnect cleanup is immediate. Heartbeat expiry is the fallback for an open but unresponsive connection; the connection is closed after its registrations expire.
+- Idle shutdown is disabled by default. When enabled, it is scheduled only when there are no registrations and no open connections, and a newly opened connection cancels it.
+- The daemon logs structured JSON lifecycle events. A detached daemon writes to a bounded `daemon.log` in the runtime directory; heartbeat entries are debug-level. Protocol and handshake failures are logged with safe identifiers and error codes.
+- Signal handlers are installed after successful startup. Termination during the startup window may leave a lock and socket that the next daemon validates and recovers.
+- The extension uses `node:child_process` with `shell: false`, a detached process, and a resolved daemon entry point. It prefers an explicit Node executable, then `STEERMATE_NODE_EXECUTABLE`, then a Node-like `process.execPath`, then `node`/`nodejs` on PATH.
+- Windows is unsupported for daemon IPC. Standalone Pi installations without an accessible Node.js executable can run the daemon manually but cannot auto-start it. This is documented as a runtime limitation.
+
+## Daemon configuration
+
+The daemon executable reads environment variables. The extension launcher sets the path and timing values for the daemon it starts.
+
+| Variable                                | Default                      | Purpose                             |
+| --------------------------------------- | ---------------------------- | ----------------------------------- |
+| `STEERMATE_RUNTIME_DIR`                 | XDG or private temp fallback | Explicit runtime directory          |
+| `STEERMATE_SOCKET_PATH`                 | `<runtime>/daemon.sock`      | Explicit socket path                |
+| `STEERMATE_LOCK_PATH`                   | `<runtime>/daemon.lock`      | Explicit singleton lock path        |
+| `STEERMATE_LOG_FILE`                    | `<runtime>/daemon.log`       | Structured log output               |
+| `STEERMATE_LOG_LEVEL`                   | `info`                       | `error`, `warn`, `info`, or `debug` |
+| `STEERMATE_LOG_MAX_BYTES`               | 1 MiB                        | Log truncation threshold            |
+| `STEERMATE_STARTUP_TIMEOUT_MS`          | 10 s                         | Startup and handshake bound         |
+| `STEERMATE_SHUTDOWN_TIMEOUT_MS`         | 3 s                          | Graceful shutdown bound             |
+| `STEERMATE_HEARTBEAT_INTERVAL_MS`       | 5 s                          | Client heartbeat interval           |
+| `STEERMATE_HEARTBEAT_TIMEOUT_MS`        | 15 s                         | Server liveness timeout             |
+| `STEERMATE_HEARTBEAT_SWEEP_INTERVAL_MS` | 1 s                          | Stale-registration sweep            |
+| `STEERMATE_IDLE_SHUTDOWN_MS`            | disabled (`0`)               | Optional idle shutdown              |
+| `STEERMATE_NODE_EXECUTABLE`             | discovered                   | Node.js executable for auto-start   |
+
+Run the daemon directly with `node <daemon-entry>` when debugging or when automatic runtime discovery is unavailable.
 
 ## Provisional decisions
 
-- The extension package still has a no-op Pi factory. The reusable IPC client exists, but Pi lifecycle integration begins in Phase 3.
-- The daemon package exports the IPC server and constants. Singleton startup, locking, stale socket recovery, and idle shutdown begin in Phase 2.
-- Logging, lock implementation, and idle-shutdown policy are deferred until their phases.
+- The extension package still has a no-op Pi factory. The reusable IPC client, daemon launcher, and reconnecting supervisor exist, but Pi lifecycle integration begins in Phase 3.
+- The daemon executable, runtime resolution, singleton locking, session registry, heartbeat sweep, idle shutdown, and structured logging are implemented.
+- Browser transport, authentication, Pi event forwarding, and remote steering remain later phases.
 - Authentication will use secure cookies by default; long-lived browser credentials must not be stored in local storage.
 - The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.

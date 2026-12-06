@@ -22,7 +22,8 @@
     "baseUrl": ".",
     "paths": {
       "@steermate/protocol": ["./packages/protocol/src/index.ts"],
-      "@steermate/protocol/version": ["./packages/protocol/src/version.ts"]
+      "@steermate/protocol/version": ["./packages/protocol/src/version.ts"],
+      "@steermate/daemon/runtime": ["./packages/daemon/src/runtime/index.ts"]
     }
   }
 }

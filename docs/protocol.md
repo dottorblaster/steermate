@@ -4,22 +4,23 @@ The protocol is shared by the extension, daemon, and web client. It is transport
 
 ## Status
 
-Phase 1 implements the extension-to-daemon transport:
+Phase 2 builds on the Phase 1 extension-to-daemon transport:
 
 - Major/minor protocol version negotiation.
-- Handshake request and response messages.
-- Request, response, event, and protocol-error envelopes.
+- Handshake, request, response, event, and protocol-error envelopes.
 - Extension and future browser command contracts.
-- Session identity and metadata schemas.
+- Session identity, metadata, daemon identity, and lifecycle schemas.
 - Structured wire errors.
 - Bounded NDJSON framing.
 - Unix socket server and client transports.
+- Registration ownership, generation handling, and heartbeat contracts.
+- Additive `daemon.info` command.
 
-The session registry, daemon lifecycle management, browser WebSocket transport, authentication, event replay, and actual Pi command execution remain later phases. Snapshot contracts currently carry session metadata and a sequence watermark; conversation entry payloads will be added when the verified Pi event mapping is implemented.
+The browser WebSocket transport, authentication, event replay, Pi event forwarding, and actual Pi command execution remain later phases. Snapshot contracts currently carry session metadata and a sequence watermark; conversation entry payloads will be added when the verified Pi event mapping is implemented.
 
 ## Version negotiation
 
-The protocol identity is `steermate`. The current version is `1.0`.
+The protocol identity is `steermate`. The current version is `1.1`.
 
 ```typescript
 interface ProtocolVersion {
@@ -38,7 +39,9 @@ Every connection begins with a handshake before any application message:
 
 Different major versions, a newer client minor, duplicate handshakes, and non-extension roles on the extension IPC socket are rejected with a structured `protocol_error`, after which the server closes the connection.
 
-The protocol version is independent of the npm package version. Backward-compatible additions should normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
+The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
+
+Phase 2 adds `daemon.info` and new structured error codes without changing the Phase 1 registration result. A `1.0` client can therefore still connect to a `1.1` server, while a `1.1` client rejects a server that only supports `1.0`.
 
 ## Wire format
 
@@ -81,7 +84,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 0 },
+  "version": { "major": 1, "minor": 1 },
   "role": "extension",
   "client": { "name": "steermate-extension", "version": "0.1.0" }
 }
@@ -95,7 +98,7 @@ All messages are JSON objects with an explicit `type` discriminant.
   "requestId": "7f78d4e8-2f88-4d84-a8a4-8f5b1ec3bb9a",
   "timestamp": 1700000000000,
   "protocol": "steermate",
-  "version": { "major": 1, "minor": 0 },
+  "version": { "major": 1, "minor": 1 },
   "role": "extension",
   "connectionId": "af7d3c77-1a8b-4eb6-ab77-04e6f64d7a86"
 }
@@ -174,7 +177,7 @@ All messages are JSON objects with an explicit `type` discriminant.
 }
 ```
 
-Event sequences are non-negative integers scoped to a session generation. Phase 1 reserves the field; buffering and replay belong to later phases.
+Event sequences are non-negative integers scoped to a session generation. Buffering, enforcement, and replay remain later-phase work.
 
 ### Protocol error
 
@@ -216,12 +219,49 @@ A successful response means the daemon accepted the command and a handler produc
 | `extension.snapshot`      | `{ target }`                           | `{ snapshot: SessionSnapshot }`    |
 | `extension.event`         | `{ event: EventEnvelope }`             | `{ accepted: true }`               |
 | `extension.commandResult` | `{ commandRequestId, status, error? }` | `{ acknowledged: true }`           |
+| `daemon.info`             | `{}`                                   | `{ daemon: DaemonInfo }`           |
 
 Bare `event` envelopes are the normal live event path. `extension.event` provides an acknowledged request wrapper for cases that require correlation.
 
+### Daemon metadata
+
+```typescript
+interface DaemonInfo {
+  instanceId: string;
+  pid: number;
+  startedAt: number;
+  protocolVersion: ProtocolVersion;
+  idleShutdownTimeoutMs?: number;
+}
+```
+
+`daemon.info` is available immediately after handshake and before registration. Clients use it to report daemon identity and lifecycle state.
+
+### Registration ownership and generation
+
+- `instanceId` is the registry key.
+- A registration is owned by the IPC `connectionId` that created it.
+- The same connection may re-register the same instance to update metadata.
+- A different live connection cannot overwrite another connection’s instance registration.
+- A lower `generation` is rejected as stale.
+- Changing `sessionId` with the same generation is rejected; a binding change requires a newer generation.
+- Multiple instances may share a `sessionId`, including instances in the same working directory.
+- Disconnect cleanup removes all registrations owned by the lost connection.
+- Re-registration after reconnect is allowed once the old ownership is cleaned up.
+- `shared` is daemon-internal and defaults to `false`; registry membership does not imply browser visibility.
+
+### Heartbeats and liveness
+
+- Heartbeats target `{ instanceId, sessionId, generation }` and are accepted only from the owning connection.
+- The daemon uses its own clock for liveness. `observedAt` is informational and never overwrites the session’s `lastActivityAt`.
+- Defaults: heartbeat interval 5 seconds, heartbeat timeout 15 seconds, sweep interval 1 second.
+- A registration with no heartbeat for longer than the timeout is removed and its connection is closed.
+- A closed connection removes its registrations immediately.
+- Heartbeat expiry is not treated as agent activity or completion.
+
 ### Browser-facing commands
 
-These contracts are defined for later browser transport but are not handled by the Phase 1 IPC server.
+These contracts are defined for later browser transport but are not handled by the extension IPC server.
 
 | Command               | Request payload              | Result                         |
 | --------------------- | ---------------------------- | ------------------------------ |
@@ -250,7 +290,7 @@ Conversation entries will be added once Pi message mapping is verified.
 
 ## Events
 
-Phase 1 defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
+The protocol defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
 
 - `session.state_changed`: `{ state: "idle" | "running" | "waiting" | "disconnected" }`
 - `session.info_changed`: `{ name?, model? }`
@@ -277,6 +317,18 @@ Wire error codes:
 - `connection_failed`
 - `outbound_queue_overflow`
 - `internal_error`
+- `invalid_configuration`
+- `runtime_directory_invalid`
+- `daemon_already_running`
+- `daemon_unavailable`
+- `daemon_start_failed`
+- `daemon_incompatible`
+- `registration_conflict`
+- `registration_not_found`
+- `registration_owner_mismatch`
+- `stale_session_generation`
+- `command_not_available`
+- `heartbeat_timeout`
 
 Wire errors contain only a stable code and a short, safe message. Stack traces, filesystem details, environment values, and underlying Node.js errors remain local. Unexpected handler failures are returned as `internal_error` with a generic message.
 

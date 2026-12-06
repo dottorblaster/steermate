@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
     }
   },
   "files": [
@@ -26,5 +30,8 @@
   },
   "devDependencies": {
     "@types/ws": "^8.18.1"
+  },
+  "bin": {
+    "steermate-daemon": "./dist/daemon.js"
   }
 }

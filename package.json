@@ -19,7 +19,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "demo:ipc": "pnpm build && node scripts/ipc-demo.mjs",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "demo:phase2": "pnpm build && node scripts/phase2-demo.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

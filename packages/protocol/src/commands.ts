@@ -4,6 +4,7 @@ import { WireErrorSchema } from "./errors.js";
 import { EventEnvelopeSchema } from "./events.js";
 import {
   ConnectionIdSchema,
+  DaemonInfoSchema,
   RequestIdSchema,
   SessionIdentitySchema,
   SessionInfoSchema,
@@ -119,6 +120,14 @@ export const ExtensionCommandResultResultSchema = z
   })
   .strict();
 
+export const DaemonInfoPayloadSchema = z.object({}).strict();
+
+export const DaemonInfoResultSchema = z
+  .object({
+    daemon: DaemonInfoSchema,
+  })
+  .strict();
+
 export const SessionsListPayloadSchema = z.object({}).strict();
 
 export const SessionsListResultSchema = z
@@ -231,6 +240,8 @@ const extensionCommandResult = defineCommand(
   ExtensionCommandResultResultSchema,
 );
 
+const daemonInfo = defineCommand("daemon.info", DaemonInfoPayloadSchema, DaemonInfoResultSchema);
+
 const sessionsList = defineCommand(
   "sessions.list",
   SessionsListPayloadSchema,
@@ -286,6 +297,7 @@ const extensionCommandRequests = [
   extensionSnapshot.request,
   extensionEvent.request,
   extensionCommandResult.request,
+  daemonInfo.request,
 ] as const;
 
 const browserCommandRequests = [
@@ -318,6 +330,7 @@ export const commandDefinitions = {
   [extensionSnapshot.type]: extensionSnapshot,
   [extensionEvent.type]: extensionEvent,
   [extensionCommandResult.type]: extensionCommandResult,
+  [daemonInfo.type]: daemonInfo,
   [sessionsList.type]: sessionsList,
   [sessionSubscribe.type]: sessionSubscribe,
   [sessionUnsubscribe.type]: sessionUnsubscribe,

@@ -43,12 +43,16 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 
 ## Unix socket IPC
 
-- The IPC server accepts an explicit socket path and creates the Unix socket with mode `0600`.
-- The server does not create the parent directory. The caller must place the socket in a directory owned by the current user with mode `0700`, never in a shared writable directory.
-- Phase 1 binds no TCP or HTTP port. No browser listener exists yet.
+- The daemon resolves a per-user runtime directory. XDG_RUNTIME_DIR is preferred when it is absolute and owned by the current user with no group/other access. Otherwise the daemon uses a private `steermate-<uid>` directory under the system temporary directory.
+- Runtime directories are created with mode `0700`. Existing directories are rejected if they are symlinks, owned by another user, or accessible by group/other. Steermate never changes ownership or permissions of directories it does not own.
+- The daemon creates the Unix socket with mode `0600` and does not create a shared writable parent.
+- Phase 2 binds no TCP or HTTP port. No browser listener exists yet.
 - Peer identity relies on Unix filesystem permissions. Peer credential checks such as Linux `SO_PEERCRED` are not implemented yet.
-- A stale socket file causes startup failure rather than being silently deleted or reused. Stale-path recovery belongs to Phase 2.
-- Graceful shutdown unlinks the socket path created by the server.
+- Singleton ownership uses an atomically created `0600` lock containing pid, start time, and a random nonce. A live lock holder is never treated as stale. Dead holders and aged malformed locks are recovered with content rechecks.
+- A live socket is detected by connecting to it and is never unlinked. A refused socket is treated as stale and recovered only while holding the daemon lock. Atomic socket binding is the final singleton guard.
+- Graceful shutdown closes the server, clears the registry, releases the owned lock, and unlinks the socket path created by the server.
+- Daemon logs are structured JSON, bounded to 1 MiB by default, and written to a `0600` file in the runtime directory when detached. Heartbeat noise is debug-level.
+- Unexpected process termination leaves a lock and socket behind; the next daemon validates the dead lock owner and stale socket before recovery.
 - Incoming frames are limited to 4 MiB by default, buffered input to 8 MiB, and the outbound queue to 8 MiB. Exceeding a limit closes the connection; slow consumers are not buffered without bound.
 - Protocol errors expose only a stable error code and a short message. Node.js errors, stack traces, and filesystem details remain local.
 - Malformed JSON, invalid UTF-8, oversized frames, unknown commands, and invalid application messages are rejected without crashing the daemon process.
@@ -105,7 +109,7 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Exact origin allowlist rules for loopback and Tailscale deployments.
 - Content Security Policy and Markdown sanitizer selection.
 - Peer credential checks and socket ownership verification.
-- OS-specific runtime directory fallbacks and stale socket recovery.
+- OS-specific runtime directory fallbacks beyond Linux/macOS.
 - Idle-shutdown policy and its interaction with open browser subscriptions.
 - Rate limiting for IPC clients and command traffic.
 - Threat model review after browser authentication is implemented.

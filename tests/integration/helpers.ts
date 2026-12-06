@@ -12,6 +12,7 @@ import {
   SessionInfoSchema,
   encodeNdjson,
   type EventEnvelope,
+  type SessionIdentity,
   type SessionInfo,
 } from "@steermate/protocol";
 
@@ -241,6 +242,38 @@ export class RawClient {
     for (const waiter of this.waiters.splice(0)) {
       clearTimeout(waiter.timer);
       waiter.reject(error);
+    }
+  }
+}
+
+export function identityOf(session: SessionInfo): SessionIdentity {
+  return {
+    instanceId: session.instanceId,
+    sessionId: session.sessionId,
+    generation: session.generation,
+  };
+}
+
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  description: string,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for ${description}`));
+        }, timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
     }
   }
 }

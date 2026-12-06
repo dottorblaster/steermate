@@ -1,0 +1,507 @@
+import { randomUUID } from "node:crypto";
+
+import {
+  DaemonInfoSchema,
+  DaemonInstanceIdSchema,
+  PROTOCOL_VERSION,
+  ProtocolError,
+  type Command,
+  type ConnectionId,
+  type DaemonInfo,
+  type DaemonInstanceId,
+} from "@steermate/protocol";
+
+import { resolveDaemonConfig, type DaemonConfig } from "./config.js";
+import { IpcServer } from "./ipc/server.js";
+import { Logger } from "./logger.js";
+import { SessionRegistry, type RegisteredSession } from "./registry.js";
+import { acquireDaemonLock, type DaemonLock } from "./runtime/lock.js";
+import { ensureRuntimeDirectory, resolveRuntimePaths, type RuntimePaths } from "./runtime/paths.js";
+import { probeDaemonSocket, removeStaleSocket } from "./runtime/socket.js";
+
+export type DaemonState = "created" | "starting" | "running" | "stopping" | "stopped";
+
+export interface DaemonStatus {
+  state: DaemonState;
+  instanceId: DaemonInstanceId;
+  pid: number;
+  startedAt: number;
+  protocolVersion: typeof PROTOCOL_VERSION;
+  sessionCount: number;
+  connectionCount: number;
+  idleShutdownTimeoutMs?: number;
+}
+
+export interface SteermateDaemonOptions {
+  config: DaemonConfig;
+  logger?: Logger;
+  now?: () => number;
+  instanceId?: DaemonInstanceId;
+}
+
+export class SteermateDaemon {
+  readonly instanceId: DaemonInstanceId;
+  readonly startedAt: number;
+
+  private readonly config: DaemonConfig;
+  private readonly logger: Logger;
+  private readonly now: () => number;
+  private readonly registry: SessionRegistry;
+  private readonly stoppedPromise: Promise<string>;
+  private stopResolve: ((reason: string) => void) | undefined;
+  private stopReason = "stopped";
+  private state: DaemonState = "created";
+  private startPromise: Promise<DaemonInfo> | undefined;
+  private stopPromise: Promise<void> | undefined;
+  private server: IpcServer | undefined;
+  private lock: DaemonLock | undefined;
+  private pathsValue: RuntimePaths | undefined;
+  private heartbeatSweepTimer: NodeJS.Timeout | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+
+  constructor(options: SteermateDaemonOptions) {
+    this.config = resolveDaemonConfig(options.config);
+    this.now = options.now ?? Date.now;
+    this.instanceId = options.instanceId ?? DaemonInstanceIdSchema.parse(randomUUID());
+    this.startedAt = this.now();
+    this.logger =
+      options.logger ??
+      new Logger({
+        level: this.config.logLevel,
+        filePath: this.config.logFile,
+        maxFileBytes: this.config.logMaxBytes,
+        now: () => new Date(this.now()),
+      });
+    this.registry = new SessionRegistry({ now: this.now });
+
+    this.stoppedPromise = new Promise<string>((resolve) => {
+      this.stopResolve = resolve;
+    });
+  }
+
+  get paths(): RuntimePaths | undefined {
+    return this.pathsValue;
+  }
+
+  get status(): DaemonStatus {
+    return {
+      state: this.state,
+      instanceId: this.instanceId,
+      pid: process.pid,
+      startedAt: this.startedAt,
+      protocolVersion: PROTOCOL_VERSION,
+      sessionCount: this.registry.size,
+      connectionCount: this.server?.connectionCount ?? 0,
+      idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
+    };
+  }
+
+  get sessions(): RegisteredSession[] {
+    return this.registry.listRecords();
+  }
+
+  waitForStop(): Promise<string> {
+    if (this.state === "stopped") {
+      return Promise.resolve(this.stopReason);
+    }
+
+    return this.stoppedPromise;
+  }
+
+  start(): Promise<DaemonInfo> {
+    if (this.startPromise && (this.state === "starting" || this.state === "running")) {
+      return this.startPromise;
+    }
+
+    if (this.state !== "created") {
+      return Promise.reject(
+        new ProtocolError("daemon_already_running", "Daemon instance has already been started"),
+      );
+    }
+
+    this.startPromise = this.startInternal();
+    return this.startPromise;
+  }
+
+  stop(reason = "requested"): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
+    if (this.state === "stopped") {
+      return Promise.resolve();
+    }
+
+    this.stopPromise = this.stopInternal(reason);
+    return this.stopPromise;
+  }
+
+  private async startInternal(): Promise<DaemonInfo> {
+    this.state = "starting";
+
+    try {
+      return await this.startResources();
+    } catch (error) {
+      await this.cleanupFailedStart();
+      this.state = "stopped";
+      this.stopReason = "start_failed";
+      this.stopResolve?.(this.stopReason);
+      this.stopResolve = undefined;
+      throw error;
+    }
+  }
+
+  private async startResources(): Promise<DaemonInfo> {
+    const paths = resolveRuntimePaths({
+      runtimeDirectory: this.config.runtimeDirectory,
+      socketPath: this.config.socketPath,
+      lockPath: this.config.lockPath,
+      logFile: this.config.logFile,
+    });
+    await ensureRuntimeDirectory(paths);
+    this.pathsValue = paths;
+
+    const lockResult = await acquireDaemonLock({
+      lockPath: paths.lockPath,
+      staleAfterMs: this.config.startupTimeoutMs,
+    });
+
+    if (lockResult.status === "held") {
+      this.logger.info("daemon.already_running", {
+        pid: lockResult.holder?.pid ?? null,
+        connectionId: null,
+      });
+      throw new ProtocolError(
+        "daemon_already_running",
+        "Another Steermate daemon is already running",
+      );
+    }
+
+    if (lockResult.status === "unavailable") {
+      throw new ProtocolError("daemon_unavailable", lockResult.reason);
+    }
+
+    this.lock = lockResult.lock;
+    this.logger.info("daemon.lock_acquired", { pid: process.pid });
+
+    const socketState = await probeDaemonSocket(paths.socketPath, {
+      timeoutMs: this.config.startupTimeoutMs,
+    });
+
+    if (socketState === "live") {
+      await this.lock.release();
+      this.lock = undefined;
+      throw new ProtocolError(
+        "daemon_already_running",
+        "A live Steermate daemon is already listening",
+      );
+    }
+
+    if (socketState === "stale") {
+      this.logger.warn("daemon.stale_socket", { socketPath: paths.socketPath });
+      await removeStaleSocket(paths.socketPath);
+    }
+
+    const server = new IpcServer({
+      socketPath: paths.socketPath,
+      handshakeTimeoutMs: this.config.startupTimeoutMs,
+      closeTimeoutMs: this.config.shutdownTimeoutMs,
+      onRequest: (command, context) => this.handleCommand(context.connectionId, command),
+      onEvent: (event, connectionId) => {
+        this.logger.debug("extension.event_ignored", {
+          connectionId,
+          instanceId: event.instanceId,
+          sessionId: event.sessionId,
+          eventType: event.event.type,
+        });
+      },
+      onConnection: (connectionId, role) => {
+        this.logger.info("connection.handshake", { connectionId, role });
+        this.cancelIdleShutdown();
+      },
+      onDisconnect: (connectionId) => {
+        const removed = this.registry.removeConnection(connectionId);
+
+        for (const record of removed) {
+          this.logger.info("registry.removed", {
+            reason: "disconnect",
+            connectionId,
+            instanceId: record.session.instanceId,
+            sessionId: record.session.sessionId,
+            generation: record.session.generation,
+          });
+        }
+      },
+      onConnectionOpened: (connectionId) => {
+        this.logger.debug("connection.opened", { connectionId });
+        this.cancelIdleShutdown();
+      },
+      onConnectionClosed: (connectionId) => {
+        this.logger.debug("connection.closed", { connectionId });
+        this.scheduleIdleShutdown();
+      },
+      onProtocolError: (error, connectionId, requestId) => {
+        this.logger.warn("connection.protocol_error", {
+          code: error.code,
+          connectionId,
+          requestId: requestId ?? null,
+        });
+      },
+      onError: (error, connectionId) => {
+        this.logger.error("daemon.ipc_error", {
+          code: error.code,
+          connectionId: connectionId ?? null,
+        });
+      },
+    });
+
+    try {
+      await server.start();
+    } catch (error) {
+      await this.lock.release();
+      this.lock = undefined;
+      this.server = undefined;
+
+      if (isNodeError(error) && error.code === "EADDRINUSE") {
+        throw new ProtocolError("daemon_already_running", "The daemon socket is already in use");
+      }
+
+      throw new ProtocolError("daemon_start_failed", "Failed to start the daemon IPC server", {
+        cause: error,
+      });
+    }
+
+    this.server = server;
+
+    if (!(await this.lock.verifyOwnership())) {
+      await server.close();
+      this.server = undefined;
+      throw new ProtocolError(
+        "daemon_unavailable",
+        "Daemon lock ownership was lost during startup",
+      );
+    }
+
+    this.heartbeatSweepTimer = setInterval(() => {
+      this.sweepHeartbeats();
+    }, this.config.heartbeatSweepIntervalMs);
+    this.heartbeatSweepTimer.unref();
+
+    this.state = "running";
+    this.logger.info("daemon.started", {
+      pid: process.pid,
+      instanceId: this.instanceId,
+      socketPath: paths.socketPath,
+      runtimeSource: paths.source,
+      heartbeatIntervalMs: this.config.heartbeatIntervalMs,
+      heartbeatTimeoutMs: this.config.heartbeatTimeoutMs,
+      idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs ?? null,
+    });
+
+    this.scheduleIdleShutdown();
+    return this.daemonInfo();
+  }
+
+  private async cleanupFailedStart(): Promise<void> {
+    this.clearHeartbeatSweep();
+    this.cancelIdleShutdown();
+
+    if (this.server) {
+      try {
+        await this.server.close();
+      } catch {
+        this.logger.debug("daemon.start_cleanup_failed", { pid: process.pid });
+      }
+
+      this.server = undefined;
+    }
+
+    this.registry.clear();
+
+    try {
+      await this.lock?.release();
+    } catch {
+      this.lock = undefined;
+    }
+
+    this.lock = undefined;
+  }
+
+  private async stopInternal(reason: string): Promise<void> {
+    if (this.state === "stopped") {
+      return;
+    }
+
+    this.state = "stopping";
+    this.clearHeartbeatSweep();
+    this.cancelIdleShutdown();
+    this.logger.info("daemon.stopping", { reason, pid: process.pid });
+
+    try {
+      if (this.server) {
+        await this.server.close();
+        this.server = undefined;
+      }
+    } catch (error) {
+      this.logger.error("daemon.server_close_failed", { reason: String(error) });
+    }
+
+    this.registry.clear();
+
+    try {
+      await this.lock?.release();
+    } catch (error) {
+      this.logger.error("daemon.lock_release_failed", { reason: String(error) });
+    } finally {
+      this.lock = undefined;
+    }
+
+    this.state = "stopped";
+    this.stopReason = reason;
+    this.stopResolve?.(reason);
+    this.stopResolve = undefined;
+    this.logger.info("daemon.stopped", { reason, pid: process.pid });
+  }
+
+  private async handleCommand(connectionId: ConnectionId, command: Command): Promise<unknown> {
+    switch (command.type) {
+      case "daemon.info": {
+        return { daemon: this.daemonInfo() };
+      }
+
+      case "extension.register": {
+        const result = this.registry.register(connectionId, command.payload.session, this.now());
+
+        this.logger.info(result.created ? "registry.registered" : "registry.updated", {
+          connectionId,
+          instanceId: command.payload.session.instanceId,
+          sessionId: command.payload.session.sessionId,
+          generation: command.payload.session.generation,
+          state: command.payload.session.state,
+          pid: command.payload.session.pid,
+        });
+        this.cancelIdleShutdown();
+
+        return { accepted: true, connectionId };
+      }
+
+      case "extension.unregister": {
+        const record = this.registry.unregister(connectionId, command.payload.target, this.now());
+
+        this.logger.info("registry.unregistered", {
+          connectionId,
+          instanceId: record.session.instanceId,
+          sessionId: record.session.sessionId,
+          generation: record.session.generation,
+        });
+        this.scheduleIdleShutdown();
+
+        return { accepted: true };
+      }
+
+      case "extension.heartbeat": {
+        const result = this.registry.heartbeat(connectionId, command.payload.target, this.now());
+
+        this.logger.debug("registry.heartbeat", {
+          connectionId,
+          instanceId: result.record.session.instanceId,
+          generation: result.record.session.generation,
+        });
+
+        return { receivedAt: result.receivedAt };
+      }
+
+      default:
+        throw new ProtocolError(
+          "command_not_available",
+          `Command ${command.type} is not available on the extension IPC socket`,
+        );
+    }
+  }
+
+  private sweepHeartbeats(): void {
+    if (this.state !== "running") {
+      return;
+    }
+
+    const expired = this.registry.expireStale(this.now(), this.config.heartbeatTimeoutMs);
+    const connections = new Set<string>();
+
+    for (const record of expired) {
+      this.logger.warn("registry.heartbeat_timeout", {
+        connectionId: record.connectionId,
+        instanceId: record.session.instanceId,
+        sessionId: record.session.sessionId,
+        generation: record.session.generation,
+      });
+      connections.add(String(record.connectionId));
+    }
+
+    for (const connectionId of connections) {
+      this.server?.disconnectConnection(connectionId);
+    }
+
+    if (expired.length > 0) {
+      this.scheduleIdleShutdown();
+    }
+  }
+
+  private scheduleIdleShutdown(): void {
+    if (
+      this.state !== "running" ||
+      this.config.idleShutdownTimeoutMs === undefined ||
+      this.idleTimer !== undefined
+    ) {
+      return;
+    }
+
+    if (this.registry.size > 0 || (this.server?.connectionCount ?? 0) > 0) {
+      return;
+    }
+
+    const timeoutMs = this.config.idleShutdownTimeoutMs;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+
+      if (
+        this.state === "running" &&
+        this.registry.size === 0 &&
+        (this.server?.connectionCount ?? 0) === 0
+      ) {
+        this.logger.info("daemon.idle_shutdown", { timeoutMs });
+        void this.stop("idle");
+      } else {
+        this.scheduleIdleShutdown();
+      }
+    }, timeoutMs);
+    this.idleTimer.unref();
+  }
+
+  private cancelIdleShutdown(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  private clearHeartbeatSweep(): void {
+    if (this.heartbeatSweepTimer) {
+      clearInterval(this.heartbeatSweepTimer);
+      this.heartbeatSweepTimer = undefined;
+    }
+  }
+
+  private daemonInfo(): DaemonInfo {
+    return DaemonInfoSchema.parse({
+      instanceId: this.instanceId,
+      pid: process.pid,
+      startedAt: this.startedAt,
+      protocolVersion: PROTOCOL_VERSION,
+      idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
+    });
+  }
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error;
+}

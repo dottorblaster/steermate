@@ -126,6 +126,38 @@ describe("protocol envelopes", () => {
     expect(() => parseCommandResult("extension.register", { accepted: true })).toThrow();
   });
 
+  it("parses the daemon.info command and lifecycle metadata", () => {
+    expect(CommandSchema.parse({ type: "daemon.info", payload: {} })).toEqual({
+      type: "daemon.info",
+      payload: {},
+    });
+
+    expect(
+      parseCommandResult("daemon.info", {
+        daemon: {
+          instanceId: "daemon-1",
+          pid: 123,
+          startedAt: 1_700_000_000_000,
+          protocolVersion: PROTOCOL_VERSION,
+          idleShutdownTimeoutMs: 60_000,
+        },
+      }),
+    ).toMatchObject({
+      daemon: { instanceId: "daemon-1", pid: 123 },
+    });
+
+    expect(() =>
+      parseCommandResult("daemon.info", {
+        daemon: {
+          instanceId: "daemon-1",
+          pid: 0,
+          startedAt: 1,
+          protocolVersion: PROTOCOL_VERSION,
+        },
+      }),
+    ).toThrow();
+  });
+
   it("parses a session-scoped event envelope", () => {
     const event = {
       type: "event",

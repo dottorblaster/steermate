@@ -1,7 +1,7 @@
 export const PROTOCOL_NAME = "steermate";
 
 export const PROTOCOL_VERSION_MAJOR = 1;
-export const PROTOCOL_VERSION_MINOR = 0;
+export const PROTOCOL_VERSION_MINOR = 1;
 
 export interface ProtocolVersion {
   major: number;

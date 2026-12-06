@@ -16,6 +16,18 @@ export const WireErrorCodeSchema = z.enum([
   "connection_failed",
   "outbound_queue_overflow",
   "internal_error",
+  "invalid_configuration",
+  "runtime_directory_invalid",
+  "daemon_already_running",
+  "daemon_unavailable",
+  "daemon_start_failed",
+  "daemon_incompatible",
+  "registration_conflict",
+  "registration_not_found",
+  "registration_owner_mismatch",
+  "stale_session_generation",
+  "command_not_available",
+  "heartbeat_timeout",
 ]);
 
 export type WireErrorCode = z.infer<typeof WireErrorCodeSchema>;

@@ -30,3 +30,4 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: node scripts/ipc-demo.mjs
+      - run: node scripts/phase2-demo.mjs

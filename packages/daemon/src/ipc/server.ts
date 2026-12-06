@@ -58,6 +58,9 @@ export interface IpcServerOptions {
   onEvent?: IpcEventHandler;
   onConnection?: (connectionId: ConnectionId, role: PeerRole) => void;
   onDisconnect?: (connectionId: ConnectionId) => void;
+  onConnectionOpened?: (connectionId: ConnectionId) => void;
+  onConnectionClosed?: (connectionId: ConnectionId) => void;
+  onProtocolError?: (error: ProtocolError, connectionId: ConnectionId, requestId?: string) => void;
   onError?: (error: ProtocolError, connectionId?: ConnectionId) => void;
 }
 
@@ -129,6 +132,17 @@ export class IpcServer {
 
     this.closePromise = this.closeInternal();
     return this.closePromise;
+  }
+
+  disconnectConnection(connectionId: ConnectionId | string): boolean {
+    const connection = this.connections.get(String(connectionId));
+
+    if (!connection) {
+      return false;
+    }
+
+    connection.destroy();
+    return true;
   }
 
   sendEvent(connectionId: ConnectionId | string, event: EventEnvelope): boolean {
@@ -256,6 +270,9 @@ export class IpcServer {
       onBackpressureOverflow: (connection, error) => {
         this.report(error, connection.id);
       },
+      onProtocolError: (connection, error, requestId) => {
+        this.options.onProtocolError?.(error, connection.id, requestId);
+      },
       onClose: (connection) => {
         this.handleConnectionClose(connection);
       },
@@ -284,6 +301,15 @@ export class IpcServer {
     }
 
     this.connections.set(String(connectionId), connection);
+
+    try {
+      this.options.onConnectionOpened?.(connectionId);
+    } catch (error) {
+      this.report(
+        new ProtocolError("internal_error", "Connection-opened handler failed", { cause: error }),
+        connectionId,
+      );
+    }
 
     const timer = setTimeout(() => {
       this.handshakeTimers.delete(String(connectionId));
@@ -509,6 +535,15 @@ export class IpcServer {
 
     if (connection.ready) {
       this.options.onDisconnect?.(connection.id);
+    }
+
+    try {
+      this.options.onConnectionClosed?.(connection.id);
+    } catch (error) {
+      this.report(
+        new ProtocolError("internal_error", "Connection-closed handler failed", { cause: error }),
+        connection.id,
+      );
     }
   }
 

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { ProtocolVersionSchema } from "./versionSchema.js";
+
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 export const IdentifierSchema = z
@@ -12,11 +14,13 @@ export const InstanceIdSchema = IdentifierSchema.brand<"InstanceId">();
 export const SessionIdSchema = IdentifierSchema.brand<"SessionId">();
 export const ConnectionIdSchema = IdentifierSchema.brand<"ConnectionId">();
 export const RequestIdSchema = IdentifierSchema.brand<"RequestId">();
+export const DaemonInstanceIdSchema = IdentifierSchema.brand<"DaemonInstanceId">();
 
 export type InstanceId = z.infer<typeof InstanceIdSchema>;
 export type SessionId = z.infer<typeof SessionIdSchema>;
 export type ConnectionId = z.infer<typeof ConnectionIdSchema>;
 export type RequestId = z.infer<typeof RequestIdSchema>;
+export type DaemonInstanceId = z.infer<typeof DaemonInstanceIdSchema>;
 
 export const SessionGenerationSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const SequenceSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -56,3 +60,15 @@ export const SessionInfoSchema = z
   .strict();
 
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
+
+export const DaemonInfoSchema = z
+  .object({
+    instanceId: DaemonInstanceIdSchema,
+    pid: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    startedAt: TimestampSchema,
+    protocolVersion: ProtocolVersionSchema,
+    idleShutdownTimeoutMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  })
+  .strict();
+
+export type DaemonInfo = z.infer<typeof DaemonInfoSchema>;
