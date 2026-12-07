@@ -65,7 +65,7 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Host headers are validated against the loopback/configured hosts. Origin is required on pairing, logout, and WebSocket upgrades. Missing Origin is rejected by default; the test-only relaxation is explicit.
 - `X-Forwarded-Proto`, `X-Forwarded-Host`, and similar proxy headers are not trusted. HTTPS termination must be declared through `publicOrigin`; secure cookies are forced for HTTPS public origins.
 - Authentication is mandatory even for localhost. Static assets contain no session data. `/healthz` contains only a liveness boolean.
-- Pairing codes are generated only by `daemon.pairing.create` over the local Unix socket. Codes use cryptographically secure randomness, are stored as hashes, expire, are single-use, and are never placed in URLs or logs.
+- Pairing codes are generated only by `daemon.pairing.create` over the local Unix socket, normally through `/steermate pair`. Codes use cryptographically secure randomness, are stored as hashes, expire, are single-use, and are never placed in URLs or logs.
 - Pairing and login attempts are rate-limited by client address. Invalid, expired, and reused codes return the same generic failure.
 - Browser session tokens are opaque random values stored only as SHA-256 hashes server-side. Cookies are `HttpOnly`, `SameSite=Strict`, path-scoped, and `Secure` when HTTPS is configured. Browser sessions are invalidated on daemon restart and can be revoked immediately.
 - Logout requires the per-session CSRF token returned by `/api/auth/session`, plus valid Origin and JSON content type. CORS is not enabled.
@@ -111,6 +111,7 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - `/steermate enable` establishes daemon connectivity without registering a session.
 - `/steermate share` registers the current session and sets both `shared` and `control`.
 - `/steermate unshare` revokes both and unregisters the session.
+- `/steermate pair` creates a single-use pairing code over the connected local socket and displays it only in the Pi UI. `read-only` limits the resulting browser session to reads.
 - `/steermate restart` replaces the per-user daemon process without changing sharing state. It only signals the pid recorded in the daemon lock file, and only after matching it against the live daemon (when connected) or confirming the lock pid is alive and its socket is listening. It refuses to signal the current process.
 - `shared` permits snapshot reads. `control` is required for prompt, steer, follow-up, and abort. Control cannot be enabled without sharing.
 - The daemon validates the live instance, session ID, generation, connection owner, sharing flag, and control flag before routing a command.

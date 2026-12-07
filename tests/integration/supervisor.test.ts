@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Logger, SteermateDaemon, resolveDaemonConfig, type DaemonConfig } from "@steermate/daemon";
+import {
+  Logger,
+  SteermateDaemon,
+  resolveDaemonConfig,
+  type DaemonConfigOverrides,
+} from "@steermate/daemon";
 import { DaemonSupervisor, isPidAlive, type DaemonSupervisorOptions } from "@steermate/extension";
 import { NdjsonDecoder, PROTOCOL_NAME, encodeNdjson, type SessionInfo } from "@steermate/protocol";
 
@@ -50,7 +55,7 @@ afterEach(async () => {
   await runCleanups(cleanups);
 });
 
-function makeConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig> = {}) {
+function makeConfig(runtimeDirectory: string, overrides: DaemonConfigOverrides = {}) {
   return resolveDaemonConfig({
     runtimeDirectory,
     startupTimeoutMs: 1_000,
@@ -63,9 +68,12 @@ function makeConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig> =
   });
 }
 
-async function startDaemon(runtimeDirectory: string): Promise<SteermateDaemon> {
+async function startDaemon(
+  runtimeDirectory: string,
+  overrides: DaemonConfigOverrides = {},
+): Promise<SteermateDaemon> {
   const daemon = new SteermateDaemon({
-    config: makeConfig(runtimeDirectory),
+    config: makeConfig(runtimeDirectory, overrides),
     logger: silentLogger,
   });
   cleanups.push(() => daemon.stop("test-cleanup"));
@@ -118,6 +126,29 @@ describe("daemon supervisor", () => {
 
     await waitFor(() => supervisor.status.heartbeatCount >= 2, 2_000, "supervisor heartbeats");
     expect(daemon.sessions[0]?.heartbeatCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it("creates browser pairing codes for connected sessions", async () => {
+    const directory = await tempRuntimeDirectory();
+    await startDaemon(directory, { browser: { enabled: true, host: "127.0.0.1", port: 0 } });
+    const supervisor = makeSupervisor(directory);
+
+    await supervisor.start(makeSession());
+
+    const grant = await supervisor.createPairing(["read"]);
+
+    expect(grant.code).toMatch(/^[A-Z0-9]{5}-[A-Z0-9]{5}$/);
+    expect(grant.capabilities).toEqual(["read"]);
+    expect(grant.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it("refuses to create a pairing code while the daemon is disconnected", async () => {
+    const directory = await tempRuntimeDirectory();
+    const supervisor = makeSupervisor(directory);
+
+    await expect(supervisor.createPairing(["read"])).rejects.toMatchObject({
+      code: "daemon_unavailable",
+    });
   });
 
   it("reconnects after daemon loss and restores the registration", async () => {

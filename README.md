@@ -35,20 +35,22 @@ pnpm test:e2e       # builds and runs Playwright against a real daemon + simulat
 pnpm smoke:pi       # real Pi 1.8.0 RPC transport smoke test
 pnpm smoke:pi:ui    # real Pi + real browser UI smoke test
 pnpm smoke:pi:multi # two real Pi processes sharing one daemon
-pnpm pair           # creates a local single-use browser pairing code
+pnpm pair           # creates a local single-use browser pairing code (terminal fallback)
 ```
 
 Pi is not required for the standard checks or the daemon/browser demonstrations. The smoke scripts require an installed `pi` executable and do not require model credentials. Playwright E2E tests use a local Chromium; on musl-based systems the test config prefers `/usr/bin/chromium` when present, otherwise install Playwright's Chromium build.
 
 ## Browser access
 
-The daemon listens on `127.0.0.1:7420` by default. Start Steermate in Pi with `/steermate enable` and share the current session with `/steermate share`. Generate a single-use local code with:
+The daemon listens on `127.0.0.1:7420` by default. Start Steermate in Pi with `/steermate enable`, share the current session with `/steermate share`, then generate a single-use code with:
 
-```bash
-pnpm pair
+```text
+/steermate pair
 ```
 
-Or, after building, run `node packages/daemon/dist/cli/pair.js`. Open the Steermate URL and enter the code in the pairing screen. Pairing codes and browser sessions are intentionally in-memory; a daemon restart requires pairing again.
+Pi shows the code and the browser URL. Add `read-only` (`/steermate pair read-only`) to sign in without remote control. Open the URL and enter the code in the pairing screen. Pairing codes and browser sessions are intentionally in-memory; a daemon restart requires pairing again.
+
+For terminal-only or scripted setups, `pnpm pair` in this repository, or the packaged `steermate-pair` command, creates a code over the local Unix socket.
 
 The per-user daemon reads its `STEERMATE_*` configuration only at startup. After changing environment variables, use `/steermate restart` in Pi: it stops the verified daemon process and relaunches it from the current environment, then restores the session registration and sharing state.
 

@@ -574,6 +574,91 @@ describe("Pi extension adapter", () => {
     expect(pi.ui.notifications.at(-1)?.message).toContain(`Browser: 127.0.0.1:${port}`);
   });
 
+  it("creates a usable browser pairing code from the native command", async () => {
+    const { daemon, directory } = await startDaemon({
+      browser: { enabled: true, host: "127.0.0.1", port: 0 },
+    });
+    const pi = new MockPi();
+    const runtime = createRuntime(pi, directory);
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("enable");
+    await pi.invokeCommand("share");
+    await waitFor(
+      () => runtime.getStatus().supervisor?.state === "connected",
+      2_000,
+      "supervisor connection",
+    );
+
+    const port = daemon.status.browser?.port;
+    expect(port).toBeGreaterThan(0);
+
+    await pi.invokeCommand("pair");
+
+    const notification = pi.ui.notifications.at(-1);
+    const message = notification?.message ?? "";
+    expect(notification?.type).toBe("info");
+    expect(message).toContain("Pairing code: ");
+    expect(message).toContain("Capabilities: read, control");
+    expect(message).toContain(`Open: http://127.0.0.1:${port}`);
+    expect(message).not.toContain("No session is shared yet");
+
+    const code = /Pairing code: ([A-Z0-9]{5}-[A-Z0-9]{5})/.exec(message)?.[1];
+    expect(code).toBeDefined();
+
+    const origin = `http://127.0.0.1:${port}`;
+    const response = await fetch(`${origin}/api/auth/pair`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      authenticated: true,
+      capabilities: ["read", "control"],
+    });
+  });
+
+  it("creates read-only pairing codes and rejects invalid pairing arguments", async () => {
+    const { directory } = await startDaemon({
+      browser: { enabled: true, host: "127.0.0.1", port: 0 },
+    });
+    const pi = new MockPi();
+    const runtime = createRuntime(pi, directory);
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("enable");
+    await waitFor(
+      () => runtime.getStatus().supervisor?.state === "connected",
+      2_000,
+      "supervisor connection",
+    );
+
+    await pi.invokeCommand("pair read-only");
+
+    const message = pi.ui.notifications.at(-1)?.message ?? "";
+    expect(message.split("\n")).toContain("Capabilities: read");
+    expect(message).toContain("No session is shared yet");
+
+    await pi.invokeCommand("pair read-only extra");
+    expect(pi.ui.notifications.at(-1)).toMatchObject({
+      type: "warning",
+      message: "Usage: /steermate pair [read-only]",
+    });
+  });
+
+  it("refuses to pair before Steermate is enabled", async () => {
+    const pi = new MockPi();
+    createRuntime(pi, "/tmp/steermate-pi-extension-pair-test");
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("pair");
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("error");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("/steermate enable");
+  });
+
   it("restarts the daemon from the native command and keeps the session shared", async () => {
     const temp = await createTempSocket();
     cleanups.push(() => rm(temp.dir, { recursive: true, force: true }));

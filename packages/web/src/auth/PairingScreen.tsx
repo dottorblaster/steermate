@@ -65,17 +65,18 @@ export function PairingScreen() {
 
         <details className="pairing__help">
           <summary>Where do I find a code?</summary>
-          <p>From a terminal on the machine running the shared Pi session:</p>
+          <p>In a Pi session on the machine running Steermate, run:</p>
           <pre>
-            <code>pnpm pair</code>
+            <code>/steermate pair</code>
           </pre>
           <p>
-            The code expires quickly and works once. If Steermate is installed from a package, use
-            the <code>steermate-pair</code> command instead.
+            The code expires quickly and works once. Use <code>/steermate pair read-only</code> to
+            sign in without control. For terminal-only setups, the packaged{" "}
+            <code>steermate-pair</code> command creates a code over the local socket.
           </p>
           <p>
-            A code can only be created after the Steermate daemon is running. In Pi, use{" "}
-            <code>/steermate enable</code> and <code>/steermate share</code> first.
+            A code can only be created after <code>/steermate enable</code>. Run{" "}
+            <code>/steermate share</code> to expose the current session to this browser.
           </p>
         </details>
 

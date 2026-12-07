@@ -98,6 +98,7 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - [x] Implement the HTTP server, health endpoint, and graceful lifecycle integration.
 - [x] Implement safe static asset serving with traversal and source-map protections.
 - [x] Implement local pairing-code creation through the Unix socket and a pairing CLI.
+- [x] Generate pairing codes from the native `/steermate pair` command.
 - [x] Implement single-use pairing, HttpOnly browser sessions, expiry, revocation, and logout.
 - [x] Implement Host, Origin, CSRF, and cookie security boundaries.
 - [x] Implement authorization for session discovery, snapshots, subscriptions, replay, and commands.
@@ -243,3 +244,9 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added optional `browser` binding metadata (`host`, `port`, `publicOrigin`) to protocol `daemon.info` as an additive `1.4` change, sourced from the actual HTTP listen address.
 - `/steermate status` now reports the browser binding, so a daemon started with a stale or partial environment (for example a loopback-only daemon reused after `STEERMATE_HTTP_HOST` changed) is visible instead of silently unreachable.
 - Added `/steermate restart`, which signals the pid recorded in the daemon lock file (cross-checked against the connected daemon or a live listening socket), relaunches the daemon from the current Pi environment, and restores the active registration and sharing state. Added the `daemon_stop_failed` error code for a daemon that ignores `SIGTERM` past a bounded timeout.
+
+### 2026-12-07 — Pairing from Pi
+
+- Added `/steermate pair` and `/steermate pair read-only`, which create single-use browser pairing codes through the extension's existing daemon connection. Pi displays the code, expiry, capabilities, browser URL, and a warning when no session is shared; the code is never logged, stored, or placed in model context.
+- Kept `steermate-pair`/`pnpm pair` as a terminal-only and scripted fallback, and updated the pairing screen and documentation to lead with the native command.
+- Added integration coverage for pairing through a live daemon, HTTP redemption of the generated code, read-only capabilities, invalid arguments, and disconnected/disabled states.

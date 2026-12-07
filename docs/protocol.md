@@ -226,7 +226,7 @@ The daemon owns one HTTP server, one WebSocket gateway, and the existing Unix so
 
 The HTTP server defaults to `127.0.0.1:7420`. Non-loopback binding requires explicit remote binding plus a configured public origin or origin allowlist. Host and Origin are validated before serving API data, pairing, or upgrading a WebSocket. CORS is not enabled. Cookies are `HttpOnly`, `SameSite=Strict`, `Path=/`, and add `Secure` when configured for HTTPS termination. Browser sessions are opaque random tokens stored only as SHA-256 hashes server-side and are invalidated on daemon restart.
 
-Pairing codes are generated only through the local Unix socket command `daemon.pairing.create`, normally via `steermate-pair`. Codes are short-lived, single-use, and are never accepted in a URL or logged. Pairing attempts are rate-limited by client address.
+Pairing codes are generated only through the local Unix socket command `daemon.pairing.create`, normally via `/steermate pair` in Pi or the `steermate-pair` CLI. Codes are short-lived, single-use, and are never accepted in a URL or logged. Pairing attempts are rate-limited by client address.
 
 ## WebSocket protocol
 

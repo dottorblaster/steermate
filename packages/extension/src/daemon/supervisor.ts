@@ -1,8 +1,11 @@
 import {
+  BrowserCapabilitiesSchema,
   EventEnvelopeSchema,
   ProtocolError,
   SessionInfoSchema,
+  type BrowserCapability,
   type Command,
+  type CommandResultOfType,
   type ConnectionId,
   type DaemonInfo,
   type PeerInfo,
@@ -20,6 +23,8 @@ import {
 import { IpcClient } from "../ipc/client.js";
 import { launchDaemon, type LaunchedDaemon } from "./launcher.js";
 import { readDaemonPid, stopDaemon, isPidAlive } from "./terminate.js";
+
+export type PairingCodeGrant = CommandResultOfType<"daemon.pairing.create">;
 
 export const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 export const DEFAULT_RECONNECT_INITIAL_DELAY_MS = 250;
@@ -320,6 +325,26 @@ export class DaemonSupervisor {
     } catch (error) {
       this.handleConnectionFailure(error);
       throw error;
+    }
+  }
+
+  async createPairing(
+    capabilities: BrowserCapability[] = ["read", "control"],
+  ): Promise<PairingCodeGrant> {
+    const validated = BrowserCapabilitiesSchema.parse(capabilities);
+    const client = this.client;
+
+    if (!client || !this.isConnectedValue()) {
+      throw new ProtocolError("daemon_unavailable", "The Steermate daemon is not connected");
+    }
+
+    try {
+      return await client.request({
+        type: "daemon.pairing.create",
+        payload: { capabilities: [...validated] },
+      });
+    } catch (error) {
+      throw toProtocolError(error);
     }
   }
 

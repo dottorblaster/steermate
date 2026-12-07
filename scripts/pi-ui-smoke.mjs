@@ -7,8 +7,6 @@ import { fileURLToPath } from "node:url";
 
 import { chromium, expect } from "@playwright/test";
 
-import { requestPairingCode } from "../packages/daemon/dist/cli/controlClient.js";
-
 const extensionEntry = fileURLToPath(
   new URL("../packages/extension/dist/index.js", import.meta.url),
 );
@@ -32,33 +30,44 @@ class JsonLineReader {
     });
   }
 
-  next(timeoutMs = 10_000) {
-    const record = this.records.shift();
-    if (record !== undefined) {
-      return Promise.resolve(record);
+  waitForRecord(predicate, timeoutMs = 15_000, label = "Pi RPC output") {
+    const index = this.records.findIndex(predicate);
+    const existing = index >= 0 ? this.records.splice(index, 1)[0] : undefined;
+
+    if (existing !== undefined) {
+      return Promise.resolve(existing);
     }
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const index = this.waiters.findIndex((waiter) => waiter.timer === timer);
-        if (index >= 0) {
-          this.waiters.splice(index, 1);
-        }
-        reject(new Error(`Timed out waiting for Pi RPC output: ${this.stderr}`));
+      const waiter = { resolve, reject, predicate, timer: undefined };
+      waiter.timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((candidate) => candidate !== waiter);
+        reject(new Error(`Timed out waiting for ${label}: ${this.stderr}`));
       }, timeoutMs);
-      this.waiters.push({ resolve, reject, timer });
+      this.waiters.push(waiter);
     });
   }
 
-  async response(id, timeoutMs = 15_000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const record = await this.next(Math.max(1, deadline - Date.now()));
-      if (record.id === id && record.type === "response") {
-        return record;
-      }
-    }
-    throw new Error(`Timed out waiting for Pi response ${id}`);
+  response(id, timeoutMs = 15_000) {
+    return this.waitForRecord(
+      (record) => record.id === id && record.type === "response",
+      timeoutMs,
+      `Pi response ${id}`,
+    );
+  }
+
+  async notificationMatching(pattern, timeoutMs = 15_000) {
+    const record = await this.waitForRecord(
+      (candidate) =>
+        candidate.type === "extension_ui_request" &&
+        candidate.method === "notify" &&
+        typeof candidate.message === "string" &&
+        pattern.test(candidate.message),
+      timeoutMs,
+      `Pi notification matching ${pattern}`,
+    );
+
+    return record.message;
   }
 
   flush() {
@@ -78,12 +87,19 @@ class JsonLineReader {
       } catch {
         continue;
       }
-      const waiter = this.waiters.shift();
-      if (waiter) {
+      this.records.push(record);
+
+      for (const waiter of [...this.waiters]) {
+        const index = this.records.findIndex(waiter.predicate);
+
+        if (index < 0) {
+          continue;
+        }
+
+        const [matched] = this.records.splice(index, 1);
+        this.waiters = this.waiters.filter((candidate) => candidate !== waiter);
         clearTimeout(waiter.timer);
-        waiter.resolve(record);
-      } else {
-        this.records.push(record);
+        waiter.resolve(matched);
       }
     }
   }
@@ -133,9 +149,19 @@ async function main() {
   await mkdir(runtimeRoot, { mode: 0o700 });
   await mkdir(agentDir, { mode: 0o700 });
 
-  const socketPath = join(runtimeRoot, "steermate", "daemon.sock");
   const logPath = join(runtimeRoot, "steermate", "daemon.log");
   const piBinary = process.env.PI_BIN ?? "pi";
+  const piEnv = {
+    ...process.env,
+    XDG_RUNTIME_DIR: runtimeRoot,
+    STEERMATE_HTTP_PORT: "0",
+    STEERMATE_WEB_ROOT: webRoot,
+  };
+
+  delete piEnv.STEERMATE_HTTP_HOST;
+  delete piEnv.STEERMATE_HTTP_ALLOW_REMOTE;
+  delete piEnv.STEERMATE_PUBLIC_ORIGIN;
+
   const pi = spawn(
     piBinary,
     [
@@ -156,12 +182,7 @@ async function main() {
     ],
     {
       stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        XDG_RUNTIME_DIR: runtimeRoot,
-        STEERMATE_HTTP_PORT: "0",
-        STEERMATE_WEB_ROOT: webRoot,
-      },
+      env: piEnv,
     },
   );
   const reader = new JsonLineReader(pi);
@@ -200,8 +221,27 @@ async function main() {
       10_000,
       "real Pi browser server",
     );
-    const origin = `http://127.0.0.1:${port}`;
-    const grant = await requestPairingCode({ socketPath });
+    const pairId = `req-${Date.now()}`;
+    pi.stdin.write(
+      `${JSON.stringify({ id: pairId, type: "prompt", message: "/steermate pair" })}\n`,
+    );
+    const pairResponse = await reader.response(pairId);
+    if (pairResponse.success !== true || pairResponse.data?.disposition !== "handled") {
+      throw new Error("Pi rejected /steermate pair");
+    }
+    const pairingMessage = await reader.notificationMatching(
+      /Pairing code: [A-Z0-9]{5}-[A-Z0-9]{5}/,
+    );
+    const pairingCode = /Pairing code: ([A-Z0-9]{5}-[A-Z0-9]{5})/.exec(pairingMessage)?.[1];
+    const origin = /Open: (https?:\/\/\S+)/.exec(pairingMessage)?.[1];
+
+    if (!pairingCode) {
+      throw new Error("Pi did not display a pairing code");
+    }
+
+    if (origin !== `http://127.0.0.1:${port}`) {
+      throw new Error(`Pi displayed an unexpected browser URL: ${origin}`);
+    }
 
     browser = await chromium.launch({
       executablePath: existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined,
@@ -210,7 +250,7 @@ async function main() {
     });
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.goto(origin);
-    await page.getByLabel("Pairing code").fill(grant.code);
+    await page.getByLabel("Pairing code").fill(pairingCode);
     await page.getByRole("button", { name: "Pair" }).click();
     await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
     await expect(page.locator(".session-item")).toHaveCount(1);
@@ -266,6 +306,7 @@ async function main() {
         ok: true,
         piVersion: execFileSync(piBinary, ["--version"], { encoding: "utf8" }).trim(),
         browserPaired: true,
+        pairingCommand: "/steermate pair",
         sessionDiscovered: true,
         snapshotRendered: true,
         sharingRevokedInUi: true,

@@ -6,6 +6,7 @@ import {
   SessionInfoSchema,
   WireErrorCodeSchema,
   type BrowserBinding,
+  type BrowserCapability,
   type Command,
   type SessionEvent,
   type SessionIdentity,
@@ -698,6 +699,48 @@ export class SteermatePiExtension {
     this.updateStatusIndicator();
   }
 
+  private async createPairingCode(
+    capabilities: BrowserCapability[],
+    ctx: ExtensionCommandContext,
+  ): Promise<void> {
+    if (!this.enabled) {
+      throw new ProtocolError(
+        "daemon_unavailable",
+        "Steermate is not enabled. Run /steermate enable first.",
+      );
+    }
+
+    const supervisor = this.supervisor;
+
+    if (!supervisor || supervisor.stateValue !== "connected") {
+      throw new ProtocolError(
+        "daemon_unavailable",
+        "The Steermate daemon is not connected. Try again once the extension reconnects.",
+      );
+    }
+
+    const grant = await supervisor.createPairing(capabilities);
+    const lines = [
+      `Pairing code: ${grant.code}`,
+      `Expires at: ${new Date(grant.expiresAt).toISOString()}`,
+      `Capabilities: ${grant.capabilities.join(", ")}`,
+    ];
+    const browserUrl = formatBrowserUrl(supervisor.status.daemon?.browser);
+
+    if (browserUrl) {
+      lines.push(`Open: ${browserUrl}`);
+    }
+
+    if (!this.shared) {
+      lines.push("No session is shared yet. Run /steermate share to make one visible.");
+    }
+
+    lines.push("Enter this code once at the Steermate sign-in screen.");
+
+    this.lastError = undefined;
+    ctx.ui.notify(lines.join("\n"), "info");
+  }
+
   private async share(): Promise<void> {
     if (!this.enabled) {
       throw new ProtocolError("connection_closed", "Steermate is not enabled");
@@ -866,7 +909,7 @@ export class SteermatePiExtension {
   }
 
   private async handleCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
-    const [command] = args.trim().split(/\s+/, 1);
+    const [command, ...params] = args.trim().split(/\s+/);
     const action = command?.toLowerCase() || "status";
 
     try {
@@ -887,6 +930,17 @@ export class SteermatePiExtension {
           await this.unshare();
           ctx.ui.notify("The current Pi session is no longer shared.", "info");
           break;
+        case "pair": {
+          const capabilities = parsePairingCapabilities(params);
+
+          if (!capabilities) {
+            ctx.ui.notify("Usage: /steermate pair [read-only]", "warning");
+            break;
+          }
+
+          await this.createPairingCode(capabilities, ctx);
+          break;
+        }
         case "restart": {
           await this.restartDaemon();
 
@@ -903,7 +957,7 @@ export class SteermatePiExtension {
           break;
         default:
           ctx.ui.notify(
-            "Usage: /steermate [enable|disable|status|share|unshare|restart]",
+            "Usage: /steermate [enable|disable|status|share|unshare|pair|restart]",
             "warning",
           );
       }
@@ -972,6 +1026,37 @@ function formatBrowserBinding(binding: BrowserBinding | undefined): string {
   return binding.publicOrigin === undefined
     ? address
     : `${address} (public ${binding.publicOrigin})`;
+}
+
+function formatBrowserUrl(binding: BrowserBinding | undefined): string | undefined {
+  if (!binding) {
+    return undefined;
+  }
+
+  if (binding.publicOrigin) {
+    return binding.publicOrigin;
+  }
+
+  const host = binding.host.includes(":") ? `[${binding.host}]` : binding.host;
+  return `http://${host}:${binding.port}`;
+}
+
+function parsePairingCapabilities(args: string[]): BrowserCapability[] | undefined {
+  if (args.length === 0) {
+    return ["read", "control"];
+  }
+
+  if (args.length > 1) {
+    return undefined;
+  }
+
+  switch (args[0]) {
+    case "read":
+    case "read-only":
+      return ["read"];
+    default:
+      return undefined;
+  }
 }
 
 export default function steermate(pi: ExtensionAPI): void {
