@@ -12,12 +12,14 @@ import {
 } from "@steermate/protocol";
 import {
   ensureRuntimeDirectory,
+  probeDaemonSocket,
   resolveRuntimePaths,
   type RuntimePaths,
 } from "@steermate/daemon/runtime";
 
 import { IpcClient } from "../ipc/client.js";
 import { launchDaemon, type LaunchedDaemon } from "./launcher.js";
+import { readDaemonPid, stopDaemon, isPidAlive } from "./terminate.js";
 
 export const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 export const DEFAULT_RECONNECT_INITIAL_DELAY_MS = 250;
@@ -103,6 +105,8 @@ export class DaemonSupervisor {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectAttemptsValue = 0;
   private reconnectInFlight = false;
+  private restarting = false;
+  private restartPromise: Promise<void> | undefined;
   private stopping = false;
   private stoppedExplicitly = false;
   private lastErrorValue: SupervisorLastError | undefined;
@@ -177,6 +181,102 @@ export class DaemonSupervisor {
       }
     });
     return startPromise;
+  }
+
+  async restart(session?: SessionInfo): Promise<void> {
+    if (this.restartPromise) {
+      return this.restartPromise;
+    }
+
+    if (this.stopping || this.stoppedExplicitly) {
+      throw new ProtocolError("connection_closed", "Daemon supervisor is stopped");
+    }
+
+    const restartPromise = this.restartInternal(session);
+
+    this.restartPromise = restartPromise;
+
+    try {
+      await restartPromise;
+    } finally {
+      if (this.restartPromise === restartPromise) {
+        this.restartPromise = undefined;
+      }
+    }
+  }
+
+  private async restartInternal(session?: SessionInfo): Promise<void> {
+    if (session) {
+      this.sessionValue = SessionInfoSchema.parse(session);
+    }
+
+    if (!this.options.autoStart) {
+      throw new ProtocolError(
+        "daemon_start_failed",
+        "Restarting requires automatic daemon startup",
+      );
+    }
+
+    this.restarting = true;
+    this.clearReconnectTimer();
+
+    try {
+      const pid = await this.resolveRestartPid();
+
+      await this.closeActiveClient();
+      this.daemonInfoValue = undefined;
+      this.connectionIdValue = undefined;
+      this.lastErrorValue = undefined;
+      this.reconnectAttemptsValue = 0;
+      this.stopHeartbeat();
+      this.setState("starting");
+
+      if (pid !== undefined) {
+        const result = await stopDaemon({ pid, lockPath: this.paths.lockPath });
+
+        if (result === "absent" && isPidAlive(pid)) {
+          throw new ProtocolError(
+            "daemon_stop_failed",
+            "The daemon lock file does not describe the running daemon",
+          );
+        }
+      }
+
+      await this.connectAndRegister();
+    } catch (error) {
+      const protocolError = toProtocolError(error);
+      this.lastErrorValue = toLastError(protocolError);
+      this.report(protocolError);
+      this.setState(isIncompatibleError(protocolError) ? "incompatible" : "error");
+      throw protocolError;
+    } finally {
+      this.restarting = false;
+    }
+  }
+
+  private async resolveRestartPid(): Promise<number | undefined> {
+    const lockPid = await readDaemonPid({ lockPath: this.paths.lockPath });
+
+    if (this.daemonInfoValue && this.client) {
+      if (lockPid !== undefined && lockPid !== this.daemonInfoValue.pid) {
+        throw new ProtocolError(
+          "daemon_unavailable",
+          "The Steermate daemon lock does not match the connected daemon",
+        );
+      }
+
+      return this.daemonInfoValue.pid;
+    }
+
+    if (lockPid === undefined) {
+      return undefined;
+    }
+
+    const socketState = await probeDaemonSocket(this.paths.socketPath, {
+      timeoutMs: Math.min(this.requestTimeoutMs, 1_000),
+    });
+
+    return socketState === "live" ? lockPid : undefined;
   }
 
   async updateSession(session: SessionInfo): Promise<void> {
@@ -571,7 +671,7 @@ export class DaemonSupervisor {
   }
 
   private handleClientDisconnect(client: IpcClient, error: ProtocolError | undefined): void {
-    if (this.stopping || this.stoppedExplicitly || client !== this.client) {
+    if (this.stopping || this.stoppedExplicitly || this.restarting || client !== this.client) {
       return;
     }
 
@@ -585,7 +685,7 @@ export class DaemonSupervisor {
   }
 
   private handleConnectionFailure(error: unknown): void {
-    if (this.stopping || this.stoppedExplicitly) {
+    if (this.stopping || this.stoppedExplicitly || this.restarting) {
       return;
     }
 
@@ -613,6 +713,7 @@ export class DaemonSupervisor {
     if (
       this.stopping ||
       this.stoppedExplicitly ||
+      this.restarting ||
       this.state === "incompatible" ||
       this.state === "error" ||
       this.reconnectTimer

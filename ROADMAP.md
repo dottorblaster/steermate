@@ -242,3 +242,4 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 - Added optional `browser` binding metadata (`host`, `port`, `publicOrigin`) to protocol `daemon.info` as an additive `1.4` change, sourced from the actual HTTP listen address.
 - `/steermate status` now reports the browser binding, so a daemon started with a stale or partial environment (for example a loopback-only daemon reused after `STEERMATE_HTTP_HOST` changed) is visible instead of silently unreachable.
+- Added `/steermate restart`, which signals the pid recorded in the daemon lock file (cross-checked against the connected daemon or a live listening socket), relaunches the daemon from the current Pi environment, and restores the active registration and sharing state. Added the `daemon_stop_failed` error code for a daemon that ignores `SIGTERM` past a bounded timeout.

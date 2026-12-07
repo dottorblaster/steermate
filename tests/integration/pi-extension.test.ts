@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -9,7 +10,11 @@ import {
   type DaemonConfig,
   type DaemonConfigOverrides,
 } from "@steermate/daemon";
-import { SteermatePiExtension, type SteermatePiExtensionStatus } from "@steermate/extension";
+import {
+  SteermatePiExtension,
+  type DaemonSupervisorOptions,
+  type SteermatePiExtensionStatus,
+} from "@steermate/extension";
 import {
   InstanceIdSchema,
   SessionIdSchema,
@@ -28,6 +33,7 @@ import { createTempSocket, identityOf, runCleanups, waitFor, type Cleanup } from
 
 const cleanups: Cleanup[] = [];
 const silentLogger = new Logger({ level: "error", sink: () => undefined });
+const fakeDaemonEntry = fileURLToPath(new URL("./fixtures/fake-daemon.mjs", import.meta.url));
 
 afterEach(async () => {
   await runCleanups(cleanups);
@@ -84,7 +90,11 @@ async function startDaemon(overrides: DaemonConfigOverrides = {}): Promise<{
   return startDaemonAt(temp.dir, overrides);
 }
 
-function createRuntime(pi: MockPi, directory: string): SteermatePiExtension {
+function createRuntime(
+  pi: MockPi,
+  directory: string,
+  overrides: Partial<DaemonSupervisorOptions> = {},
+): SteermatePiExtension {
   const runtime = new SteermatePiExtension(pi.api, {
     supervisorOptions: {
       runtimeDirectory: directory,
@@ -98,6 +108,7 @@ function createRuntime(pi: MockPi, directory: string): SteermatePiExtension {
       reconnectMaxDelayMs: 100,
       reconnectJitterRatio: 0,
       random: () => 0.5,
+      ...overrides,
     },
   });
   runtime.register();
@@ -561,6 +572,66 @@ describe("Pi extension adapter", () => {
 
     await pi.invokeCommand("status");
     expect(pi.ui.notifications.at(-1)?.message).toContain(`Browser: 127.0.0.1:${port}`);
+  });
+
+  it("restarts the daemon from the native command and keeps the session shared", async () => {
+    const temp = await createTempSocket();
+    cleanups.push(() => rm(temp.dir, { recursive: true, force: true }));
+
+    const pi = new MockPi();
+    const runtime = createRuntime(pi, temp.dir, {
+      autoStart: true,
+      daemonEntryPoint: fakeDaemonEntry,
+      nodeExecutable: process.execPath,
+      startupTimeoutMs: 3_000,
+    });
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("enable");
+    await pi.invokeCommand("share");
+
+    const firstPid = runtime.getStatus().supervisor?.daemon?.pid;
+    expect(firstPid).toBeGreaterThan(0);
+
+    await pi.invokeCommand("restart");
+
+    const status = runtime.getStatus();
+    const secondPid = status.supervisor?.daemon?.pid;
+
+    cleanups.push(() => {
+      if (secondPid === undefined) {
+        return;
+      }
+
+      try {
+        process.kill(secondPid, "SIGKILL");
+      } catch {
+        // The daemon already exited.
+      }
+    });
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("info");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("Steermate daemon restarted");
+    expect(status.shared).toBe(true);
+    expect(status.control).toBe(true);
+    expect(status.supervisor?.state).toBe("connected");
+    expect(status.supervisor?.sharing).toEqual({ shared: true, control: true });
+    expect(secondPid).toBeGreaterThan(0);
+    expect(secondPid).not.toBe(firstPid);
+  });
+
+  it("reports a restart failure without dropping sharing", async () => {
+    const { pi, runtime } = await startSharedRuntime();
+
+    await pi.invokeCommand("restart");
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("error");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("automatic daemon startup");
+
+    const status = runtime.getStatus();
+    expect(status.shared).toBe(true);
+    expect(status.control).toBe(true);
+    expect(status.supervisor?.state).toBe("connected");
   });
 
   it("reports local status and supports share without enable", async () => {

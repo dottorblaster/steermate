@@ -683,6 +683,21 @@ export class SteermatePiExtension {
     this.updateStatusIndicator();
   }
 
+  private async restartDaemon(): Promise<void> {
+    const active = this.active;
+    const supervisor = this.ensureSupervisor();
+    const session = this.enabled && active ? cloneSession(active.session) : undefined;
+
+    await supervisor.restart(session);
+
+    if (session) {
+      await supervisor.setSharing(this.shared, this.control);
+    }
+
+    this.lastError = undefined;
+    this.updateStatusIndicator();
+  }
+
   private async share(): Promise<void> {
     if (!this.enabled) {
       throw new ProtocolError("connection_closed", "Steermate is not enabled");
@@ -872,11 +887,25 @@ export class SteermatePiExtension {
           await this.unshare();
           ctx.ui.notify("The current Pi session is no longer shared.", "info");
           break;
+        case "restart": {
+          await this.restartDaemon();
+
+          const binding = formatBrowserBinding(this.supervisor?.status.daemon?.browser);
+
+          ctx.ui.notify(
+            `Steermate daemon restarted. Browser: ${binding}. Browser sessions must pair again.`,
+            "info",
+          );
+          break;
+        }
         case "status":
           ctx.ui.notify(this.statusText(), "info");
           break;
         default:
-          ctx.ui.notify("Usage: /steermate [enable|disable|status|share|unshare]", "warning");
+          ctx.ui.notify(
+            "Usage: /steermate [enable|disable|status|share|unshare|restart]",
+            "warning",
+          );
       }
 
       this.updateStatusIndicator(ctx);

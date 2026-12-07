@@ -50,6 +50,8 @@ pnpm pair
 
 Or, after building, run `node packages/daemon/dist/cli/pair.js`. Open the Steermate URL and enter the code in the pairing screen. Pairing codes and browser sessions are intentionally in-memory; a daemon restart requires pairing again.
 
+The per-user daemon reads its `STEERMATE_*` configuration only at startup. After changing environment variables, use `/steermate restart` in Pi: it stops the verified daemon process and relaunches it from the current environment, then restores the session registration and sharing state.
+
 The application provides:
 
 - A session list showing only explicitly shared sessions, with agent state and model information.

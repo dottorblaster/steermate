@@ -21,6 +21,7 @@ export const WireErrorCodeSchema = z.enum([
   "daemon_already_running",
   "daemon_unavailable",
   "daemon_start_failed",
+  "daemon_stop_failed",
   "daemon_incompatible",
   "registration_conflict",
   "registration_not_found",

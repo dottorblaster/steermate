@@ -111,6 +111,7 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - `/steermate enable` establishes daemon connectivity without registering a session.
 - `/steermate share` registers the current session and sets both `shared` and `control`.
 - `/steermate unshare` revokes both and unregisters the session.
+- `/steermate restart` replaces the per-user daemon process without changing sharing state. It only signals the pid recorded in the daemon lock file, and only after matching it against the live daemon (when connected) or confirming the lock pid is alive and its socket is listening. It refuses to signal the current process.
 - `shared` permits snapshot reads. `control` is required for prompt, steer, follow-up, and abort. Control cannot be enabled without sharing.
 - The daemon validates the live instance, session ID, generation, connection owner, sharing flag, and control flag before routing a command.
 - The extension revalidates the same identity and permissions against its active Pi context before calling Pi.

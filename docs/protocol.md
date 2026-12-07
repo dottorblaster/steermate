@@ -43,7 +43,7 @@ Different major versions, a newer client minor, duplicate handshakes, and non-ex
 
 The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status`. These are additive within major version 1. Older minor clients may connect to a `1.4` server, while a `1.4` client rejects a server that only supports an older minor.
+Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status` and the `daemon_stop_failed` lifecycle error code. These are additive within major version 1. Older minor clients may connect to a `1.4` server, while a `1.4` client rejects a server that only supports an older minor.
 
 ## Wire format
 
@@ -475,6 +475,7 @@ Wire error codes:
 - `daemon_already_running`
 - `daemon_unavailable`
 - `daemon_start_failed`
+- `daemon_stop_failed`
 - `daemon_incompatible`
 - `registration_conflict`
 - `registration_not_found`
