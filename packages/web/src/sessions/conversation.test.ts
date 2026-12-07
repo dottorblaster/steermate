@@ -208,6 +208,47 @@ describe("conversation reducer", () => {
     expect(gap.status).toBe("recovering");
   });
 
+  it("applies context usage updates and clears them", () => {
+    let state = loadSnapshot(snapshot(), stream);
+    state = applyStreamEvent(
+      state,
+      event(1, {
+        type: "session.context_usage_changed",
+        contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: 25 },
+      }),
+    );
+
+    expect(state.contextUsage).toEqual({
+      tokens: 50_000,
+      contextWindow: 200_000,
+      percent: 25,
+    });
+    expect(state.session?.contextUsage).toEqual(state.contextUsage);
+
+    state = applyStreamEvent(state, event(2, { type: "session.context_usage_changed" }));
+    expect(state.contextUsage).toBeUndefined();
+    expect(state.session?.contextUsage).toBeUndefined();
+  });
+
+  it("loads context usage from the snapshot session", () => {
+    const state = loadSnapshot(
+      SessionSnapshotSchema.parse({
+        ...snapshot(),
+        session: {
+          ...session,
+          contextUsage: { tokens: 12_000, contextWindow: 200_000, percent: 6 },
+        },
+      }),
+      stream,
+    );
+
+    expect(state.contextUsage).toEqual({
+      tokens: 12_000,
+      contextWindow: 200_000,
+      percent: 6,
+    });
+  });
+
   it("handles recovery and explicit resets", () => {
     const state = loadSnapshot(snapshot([user]), stream);
     const recovering = beginRecovery(state, "daemon_restart", "Resynchronizing…");

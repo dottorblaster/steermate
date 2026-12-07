@@ -8,6 +8,7 @@ import {
   type BrowserBinding,
   type BrowserCapability,
   type Command,
+  type ContextUsage,
   type SessionEvent,
   type SessionIdentity,
   type SessionInfo,
@@ -17,6 +18,7 @@ import type {
   AgentEndEvent as PiAgentEndEvent,
   AgentSettledEvent as PiAgentSettledEvent,
   AgentStartEvent as PiAgentStartEvent,
+  ContextUsage as PiContextUsage,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
@@ -279,6 +281,7 @@ export class SteermatePiExtension {
     active.session.modelId = event.model.id;
     active.session.model = event.model.name || event.model.id;
 
+    this.refreshContextUsage(active);
     this.scheduleMetadataSync();
     this.sendEvent({
       type: "session.model_changed",
@@ -325,6 +328,7 @@ export class SteermatePiExtension {
     active.agentActive = false;
     active.session.lastActivityAt = Date.now();
     this.refreshState();
+    this.refreshContextUsage(active);
     this.scheduleMetadataSync();
     this.sendEvent({ type: "agent.settled", aborted: event.aborted });
     this.updateStatusIndicator();
@@ -446,6 +450,7 @@ export class SteermatePiExtension {
 
     active.session.lastActivityAt = Date.now();
     this.scheduleMetadataSync();
+    this.refreshContextUsage(active);
 
     if (!this.shared) {
       return;
@@ -530,6 +535,7 @@ export class SteermatePiExtension {
     const now = Date.now();
     const model = ctx.model;
     const name = ctx.sessionManager.getSessionName() ?? this.pi.getSessionName();
+    const contextUsage = readContextUsage(ctx);
 
     return SessionInfoSchema.parse({
       instanceId: this.instanceId,
@@ -543,7 +549,29 @@ export class SteermatePiExtension {
       state: ctx.isIdle() ? "idle" : "running",
       startedAt: now,
       lastActivityAt: now,
+      ...(contextUsage ? { contextUsage } : {}),
     });
+  }
+
+  private refreshContextUsage(active: ActiveSession, emit = true): void {
+    const usage = readContextUsage(active.ctx);
+    const changed = !sameContextUsage(active.session.contextUsage, usage);
+
+    if (usage) {
+      active.session.contextUsage = usage;
+    } else {
+      delete active.session.contextUsage;
+    }
+
+    if (!changed || !emit || !this.shared) {
+      return;
+    }
+
+    this.sendEvent(
+      usage
+        ? { type: "session.context_usage_changed", contextUsage: usage }
+        : { type: "session.context_usage_changed" },
+    );
   }
 
   private refreshState(): void {
@@ -887,6 +915,8 @@ export class SteermatePiExtension {
       throw new ProtocolError("session_not_active", "No active Pi session is available");
     }
 
+    this.refreshContextUsage(active, false);
+
     try {
       const checkpoint = this.supervisor?.currentSequence ?? 0;
       const snapshot = buildSessionSnapshot({
@@ -1057,6 +1087,43 @@ function parsePairingCapabilities(args: string[]): BrowserCapability[] | undefin
     default:
       return undefined;
   }
+}
+
+function readContextUsage(ctx: ExtensionContext): ContextUsage | undefined {
+  let usage: PiContextUsage | undefined;
+
+  try {
+    usage = ctx.getContextUsage();
+  } catch {
+    return undefined;
+  }
+
+  if (!usage || !Number.isFinite(usage.contextWindow) || usage.contextWindow <= 0) {
+    return undefined;
+  }
+
+  const contextWindow = Math.round(usage.contextWindow);
+  const tokens =
+    usage.tokens === null || !Number.isFinite(usage.tokens)
+      ? null
+      : Math.max(0, Math.round(usage.tokens));
+  const percent =
+    usage.percent === null || !Number.isFinite(usage.percent)
+      ? null
+      : Math.min(100, Math.max(0, Math.round(usage.percent * 10) / 10));
+
+  return { tokens, contextWindow, percent };
+}
+
+function sameContextUsage(
+  left: ContextUsage | undefined,
+  right: ContextUsage | undefined,
+): boolean {
+  return (
+    left?.tokens === right?.tokens &&
+    left?.contextWindow === right?.contextWindow &&
+    left?.percent === right?.percent
+  );
 }
 
 export default function steermate(pi: ExtensionAPI): void {

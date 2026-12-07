@@ -62,6 +62,7 @@ The application provides:
 - Collapsible tool executions with arguments, output, errors, and truncation notes.
 - Send, Steer, Queue, and Stop actions with session-generation targeting and no automatic command replay.
 - Read-only handling driven by browser capabilities and per-session control permissions.
+- Context-window usage in the session list and detail header, with warning and critical thresholds.
 - Compact desktop and mobile navigation, smart auto-scroll, keyboard focus states, and light/dark/system themes.
 - Reconnect, replay, replay-gap, sharing-revocation, and authentication-expiration handling.
 

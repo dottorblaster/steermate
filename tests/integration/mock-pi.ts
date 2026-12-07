@@ -72,6 +72,8 @@ export class MockPi {
   readonly commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
   idle = true;
   abortCount = 0;
+  contextUsage:
+    { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
   model: unknown = {
     provider: "test-provider",
     id: "test-model",
@@ -154,7 +156,7 @@ export class MockPi {
       hasPendingMessages: () => false,
       isProjectTrusted: () => true,
       signal: undefined,
-      getContextUsage: () => undefined,
+      getContextUsage: () => this.contextUsage,
       shutdown: () => undefined,
       compact: () => undefined,
       getSystemPrompt: () => "",

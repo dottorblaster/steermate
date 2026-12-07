@@ -1,6 +1,7 @@
 import {
   SessionIdentitySchema,
   type BrowserSessionSummary,
+  type ContextUsage,
   type JsonValue,
   type SessionState,
 } from "@steermate/protocol";
@@ -127,4 +128,44 @@ export function safeExternalHref(href: string | undefined): string | undefined {
 
 export function classNames(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(" ");
+}
+
+export function formatContextPercent(usage?: ContextUsage): string | undefined {
+  if (!usage || usage.percent === null) {
+    return undefined;
+  }
+
+  return `${Math.round(usage.percent)}%`;
+}
+
+export function contextUsageTone(usage?: ContextUsage): "normal" | "high" | "critical" {
+  const percent = usage?.percent;
+
+  if (percent === null || percent === undefined) {
+    return "normal";
+  }
+
+  if (percent >= 90) {
+    return "critical";
+  }
+
+  if (percent >= 75) {
+    return "high";
+  }
+
+  return "normal";
+}
+
+export function contextUsageTitle(usage?: ContextUsage): string | undefined {
+  if (!usage) {
+    return undefined;
+  }
+
+  const window = usage.contextWindow.toLocaleString();
+
+  if (usage.tokens === null) {
+    return `Context window ${window} tokens`;
+  }
+
+  return `${usage.tokens.toLocaleString()} of ${window} tokens`;
 }

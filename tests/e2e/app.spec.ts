@@ -38,6 +38,10 @@ test("shows shared sessions, hides unshared sessions, and switches sessions", as
 
   await openSession(page, "Parser service");
   await expect(page.getByText("Review the parser and run the tests.")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Parser service/ }).locator(".context-usage"),
+  ).toContainText("ctx 25%");
+  await expect(page.locator(".session-view__meta .context-usage")).toContainText("25%");
   await expect(page.locator(".code-block").getByText("const value = 1;")).toBeVisible();
 
   await page.getByRole("button", { name: /API gateway/ }).click();
@@ -48,6 +52,14 @@ test("shows shared sessions, hides unshared sessions, and switches sessions", as
 test("renders streaming messages and tool executions", async ({ page }) => {
   await authenticate(page);
   await openSession(page, "Parser service");
+
+  await emit("a", {
+    type: "session.context_usage_changed",
+    contextUsage: { tokens: 80_000, contextWindow: 100_000, percent: 80 },
+  });
+  const contextUsage = page.locator(".session-view__meta .context-usage");
+  await expect(contextUsage).toContainText("80%");
+  await expect(contextUsage).toHaveClass(/context-usage--high/);
 
   await emit("a", messageStarted("stream-1", "Working"));
   await emit("a", messageDelta("stream-1", " on it"));
@@ -120,7 +132,6 @@ test("reconnects, replays buffered events, and does not duplicate messages", asy
   await authenticate(page);
   await openSession(page, "Parser service");
   await expect(page.getByText("Review the parser and run the tests.")).toBeVisible();
-
   await disconnectBrowsers();
   await expect(page.locator(".workspace__controls .connection-status")).toContainText(
     /Reconnecting|Offline/,

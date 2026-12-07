@@ -2,6 +2,9 @@ import type { BrowserSessionSummary } from "@steermate/protocol";
 
 import {
   classNames,
+  contextUsageTone,
+  contextUsageTitle,
+  formatContextPercent,
   formatRelativeTime,
   repoName,
   sessionStateLabel,
@@ -69,6 +72,7 @@ export function SessionList({
       <ul className="session-list__items">
         {sessions.map((session) => {
           const active = session.instanceId === selectedId;
+          const context = formatContextPercent(session.contextUsage);
           return (
             <li key={session.instanceId}>
               <button
@@ -86,7 +90,21 @@ export function SessionList({
                   </span>
                   <span>{formatRelativeTime(session.lastActivityAt)}</span>
                 </span>
-                <span className="session-item__model">{session.model ?? "model unavailable"}</span>
+                <span className="session-item__model">
+                  {session.model ?? "model unavailable"}
+                  {context ? (
+                    <span
+                      className={classNames(
+                        "context-usage",
+                        `context-usage--${contextUsageTone(session.contextUsage)}`,
+                      )}
+                      title={contextUsageTitle(session.contextUsage)}
+                    >
+                      {" · ctx "}
+                      {context}
+                    </span>
+                  ) : null}
+                </span>
               </button>
             </li>
           );

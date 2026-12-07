@@ -44,6 +44,16 @@ export const SessionStateSchema = z.enum(["idle", "running", "waiting", "disconn
 
 export type SessionState = z.infer<typeof SessionStateSchema>;
 
+export const ContextUsageSchema = z
+  .object({
+    tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+    contextWindow: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    percent: z.number().nonnegative().max(100).nullable(),
+  })
+  .strict();
+
+export type ContextUsage = z.infer<typeof ContextUsageSchema>;
+
 export const SessionInfoSchema = z
   .object({
     instanceId: InstanceIdSchema,
@@ -58,6 +68,7 @@ export const SessionInfoSchema = z
     state: SessionStateSchema,
     startedAt: TimestampSchema,
     lastActivityAt: TimestampSchema,
+    contextUsage: ContextUsageSchema.optional(),
   })
   .strict();
 

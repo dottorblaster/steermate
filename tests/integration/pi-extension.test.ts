@@ -285,6 +285,61 @@ describe("Pi extension adapter", () => {
     ).rejects.toMatchObject({ code: "registration_not_found" });
   });
 
+  it("reports Pi context usage in metadata, snapshots, and live events", async () => {
+    const { pi, runtime, daemon, events } = await startSharedRuntime();
+
+    pi.contextUsage = { tokens: 50_000, contextWindow: 200_000, percent: 25 };
+    await pi.emit("agent_settled", { aborted: false });
+
+    await waitFor(
+      () => daemon.sessions[0]?.session.contextUsage?.percent === 25,
+      2_000,
+      "context usage metadata",
+    );
+
+    const snapshot = await daemon.routeCommand({
+      type: "session.snapshot",
+      payload: { target: target(runtime.getStatus()) },
+    });
+
+    expect(snapshot.snapshot.session.contextUsage).toEqual({
+      tokens: 50_000,
+      contextWindow: 200_000,
+      percent: 25,
+    });
+
+    const usageEvent = events.findLast(
+      (entry) => entry.event.type === "session.context_usage_changed",
+    );
+    expect(usageEvent?.event).toEqual({
+      type: "session.context_usage_changed",
+      contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: 25 },
+    });
+
+    pi.contextUsage = { tokens: 90_000, contextWindow: 100_000, percent: 140 };
+    await pi.emit("agent_settled", { aborted: false });
+
+    await waitFor(
+      () => daemon.sessions[0]?.session.contextUsage?.percent === 100,
+      2_000,
+      "clamped context usage metadata",
+    );
+
+    pi.contextUsage = undefined;
+    await pi.emit("agent_settled", { aborted: false });
+
+    await waitFor(
+      () => daemon.sessions[0]?.session.contextUsage === undefined,
+      2_000,
+      "cleared context usage metadata",
+    );
+
+    const cleared = events.findLast(
+      (entry) => entry.event.type === "session.context_usage_changed",
+    );
+    expect(cleared?.event).toEqual({ type: "session.context_usage_changed" });
+  });
+
   it("rejects remote commands for the wrong target and idle agent state", async () => {
     const { pi, runtime, daemon } = await startSharedRuntime();
     const sessionTarget = target(runtime.getStatus());

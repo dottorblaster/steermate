@@ -250,3 +250,9 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added `/steermate pair` and `/steermate pair read-only`, which create single-use browser pairing codes through the extension's existing daemon connection. Pi displays the code, expiry, capabilities, browser URL, and a warning when no session is shared; the code is never logged, stored, or placed in model context.
 - Kept `steermate-pair`/`pnpm pair` as a terminal-only and scripted fallback, and updated the pairing screen and documentation to lead with the native command.
 - Added integration coverage for pairing through a live daemon, HTTP redemption of the generated code, read-only capabilities, invalid arguments, and disconnected/disabled states.
+
+### 2026-12-07 — Context-window usage
+
+- Added optional `contextUsage` (`tokens`, `contextWindow`, `percent`) to `SessionInfo`, browser session summaries, and snapshots, plus a `session.context_usage_changed` event, as additive protocol `1.5` changes.
+- The extension reads Pi's `ctx.getContextUsage()`, clamps and rounds it, refreshes it on model selection, assistant message completion, agent settle, and snapshot capture, and emits an event only when the values change.
+- The browser shows context percentage in the session list and a labelled progress bar in the detail header, with warning and critical tones above 75% and 90%. Usage is hidden while Pi reports no valid post-compaction estimate.

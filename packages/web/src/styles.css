@@ -593,6 +593,44 @@ a {
   color: var(--faint);
 }
 
+.context-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.context-usage__bar {
+  display: inline-block;
+  width: 2.5rem;
+  height: 0.3rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--rule);
+}
+
+.context-usage__fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.context-usage--high .context-usage__fill {
+  background: var(--warning);
+}
+
+.context-usage--high .context-usage__value {
+  color: var(--warning);
+}
+
+.context-usage--critical .context-usage__fill {
+  background: var(--danger);
+}
+
+.context-usage--critical .context-usage__value {
+  color: var(--danger);
+}
+
 /* Session detail */
 
 .session-view {

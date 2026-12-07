@@ -22,7 +22,7 @@ Phase 5 consumes these browser contracts in the React web application. Protocol 
 
 ## Version negotiation
 
-The protocol identity is `steermate`. The current version is `1.4`.
+The protocol identity is `steermate`. The current version is `1.5`.
 
 ```typescript
 interface ProtocolVersion {
@@ -43,7 +43,7 @@ Different major versions, a newer client minor, duplicate handshakes, and non-ex
 
 The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status` and the `daemon_stop_failed` lifecycle error code. These are additive within major version 1. Older minor clients may connect to a `1.4` server, while a `1.4` client rejects a server that only supports an older minor.
+Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status` and the `daemon_stop_failed` lifecycle error code. Phase 5 also adds optional per-session context-window usage and the `session.context_usage_changed` event. These are additive within major version 1. Older minor clients may connect to a `1.5` server, while a `1.5` client rejects a server that only supports an older minor.
 
 ## Wire format
 
@@ -366,7 +366,7 @@ These commands are accepted only over the authenticated browser WebSocket and ar
 | `session.followUp`    | `{ target, message }`                 | `CommandExecutionResult`                                |
 | `session.abort`       | `{ target }`                          | `CommandExecutionResult`                                |
 
-`BrowserSessionSummary` is a `SessionInfo` plus `shared: true`, `control`, and `connectionState: "connected"`. Only explicitly shared sessions are listed. Prompts are limited to 64,000 characters. Targets always include `instanceId`, `sessionId`, and the expected `generation`.
+`BrowserSessionSummary` is a `SessionInfo` plus `shared: true`, `control`, and `connectionState: "connected"`. `SessionInfo.contextUsage` optionally carries Pi's current context-window estimate as `{ tokens, contextWindow, percent }`; `tokens` and `percent` are `null` while Pi has no valid post-compaction usage yet. Only explicitly shared sessions are listed. Prompts are limited to 64,000 characters. Targets always include `instanceId`, `sessionId`, and the expected `generation`.
 
 The first subscription has no cursor. It returns `mode: "snapshot"` with an active-branch snapshot. A reconnecting subscription supplies both the last applied `afterSequence` and the complete `stream` identity. If the daemon still has the events, it returns `mode: "replay"` with an ordered replay array. If the stream identity is from a different daemon epoch or generation, or the buffer no longer covers the cursor, the request fails with `resync_required` or `replay_gap`. The client must request a fresh snapshot.
 
@@ -443,7 +443,7 @@ Known Pi limitation: not every transient event is represented in persisted sessi
 
 The protocol defines stable Steermate event bodies rather than forwarding arbitrary Pi objects:
 
-- Session: `session.state_changed`, `session.info_changed`, `session.model_changed`, `session.branch_changed`, `session.notice`.
+- Session: `session.state_changed`, `session.info_changed`, `session.model_changed`, `session.branch_changed`, `session.context_usage_changed`, `session.notice`.
 - Agent: `agent.started`, `agent.ended`, `agent.settled`.
 - Messages: `message.started`, incremental `message.delta` with `replace: false`, and authoritative `message.completed` with `replace: true`.
 - Tools: `tool.started`, `tool.updated`, `tool.completed`, keyed by native `toolCallId`.

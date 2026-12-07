@@ -2,6 +2,9 @@ import type { BrowserSessionSummary, CommandExecutionResult } from "@steermate/p
 
 import {
   classNames,
+  contextUsageTone,
+  contextUsageTitle,
+  formatContextPercent,
   formatRelativeTime,
   repoName,
   sessionStateLabel,
@@ -82,6 +85,13 @@ export function SessionView({
   const agentState = conversation.agentState;
   const lazyReady = conversation.status === "ready";
   const composerConnected = connectionState === "connected" && lazyReady;
+  const liveContextUsage =
+    conversation.session?.instanceId === session.instanceId &&
+    conversation.session.sessionId === session.sessionId
+      ? conversation.contextUsage
+      : undefined;
+  const contextUsage = liveContextUsage ?? session.contextUsage;
+  const context = formatContextPercent(contextUsage);
 
   return (
     <div className="session-view">
@@ -109,6 +119,24 @@ export function SessionView({
         <div className="session-view__meta">
           <span>{session.model ?? "model unavailable"}</span>
           {session.modelProvider ? <span>{session.modelProvider}</span> : null}
+          {context ? (
+            <span
+              className={classNames(
+                "context-usage",
+                `context-usage--${contextUsageTone(contextUsage)}`,
+              )}
+              title={contextUsageTitle(contextUsage)}
+            >
+              <span>context</span>
+              <span className="context-usage__bar" aria-hidden="true">
+                <span
+                  className="context-usage__fill"
+                  style={{ width: `${contextUsage?.percent ?? 0}%` }}
+                />
+              </span>
+              <span className="context-usage__value">{context}</span>
+            </span>
+          ) : null}
           <span>active {formatRelativeTime(session.lastActivityAt)}</span>
           {!controlAllowed ? <span className="read-only-badge">Read only</span> : null}
         </div>

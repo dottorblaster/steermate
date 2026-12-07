@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  ContextUsageSchema,
   InstanceIdSchema,
   SessionGenerationSchema,
   SessionIdSchema,
@@ -54,6 +55,13 @@ export const SessionBranchChangedEventSchema = z
     type: z.literal("session.branch_changed"),
     leafId: z.string().min(1).max(200).nullable(),
     previousLeafId: z.string().min(1).max(200).nullable(),
+  })
+  .strict();
+
+export const SessionContextUsageChangedEventSchema = z
+  .object({
+    type: z.literal("session.context_usage_changed"),
+    contextUsage: ContextUsageSchema.optional(),
   })
   .strict();
 
@@ -156,6 +164,7 @@ export const SessionEventSchema = z.discriminatedUnion("type", [
   SessionNoticeEventSchema,
   SessionModelChangedEventSchema,
   SessionBranchChangedEventSchema,
+  SessionContextUsageChangedEventSchema,
   AgentStartedEventSchema,
   AgentEndedEventSchema,
   AgentSettledEventSchema,
@@ -172,6 +181,7 @@ export const SessionEventSchema = z.discriminatedUnion("type", [
 export type SessionEvent = z.infer<typeof SessionEventSchema>;
 export type SessionModelChangedEvent = z.infer<typeof SessionModelChangedEventSchema>;
 export type SessionBranchChangedEvent = z.infer<typeof SessionBranchChangedEventSchema>;
+export type SessionContextUsageChangedEvent = z.infer<typeof SessionContextUsageChangedEventSchema>;
 export type AgentStartedEvent = z.infer<typeof AgentStartedEventSchema>;
 export type AgentEndedEvent = z.infer<typeof AgentEndedEventSchema>;
 export type AgentSettledEvent = z.infer<typeof AgentSettledEventSchema>;

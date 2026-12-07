@@ -2,16 +2,19 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  SessionInfoSchema,
   SnapshotMessageSchema,
   type BrowserSessionSummary,
   type CommandExecutionResult,
 } from "@steermate/protocol";
 
 import { SteermateError } from "../lib/errors.js";
+import { initialConversation } from "../sessions/conversation.js";
 import { Composer } from "./Composer.js";
 import { Markdown } from "./Markdown.js";
 import { Message } from "./Message.js";
 import { SessionList } from "./SessionList.js";
+import { SessionView } from "./SessionView.js";
 import { ToolExecution } from "./ToolExecution.js";
 
 const session: BrowserSessionSummary = {
@@ -30,6 +33,7 @@ const session: BrowserSessionSummary = {
   shared: true,
   control: true,
   connectionState: "connected",
+  contextUsage: { tokens: 25_000, contextWindow: 100_000, percent: 25 },
 };
 
 function accepted(): Promise<CommandExecutionResult> {
@@ -50,6 +54,7 @@ describe("session list", () => {
 
     expect(screen.getAllByText("project").length).toBeGreaterThan(0);
     expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.getByText(/ctx 25%/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /project/ }));
     expect(onSelect).toHaveBeenCalledWith("instance-1");
   });
@@ -65,6 +70,51 @@ describe("session list", () => {
     );
     expect(screen.getByText("No shared sessions are available.")).toBeTruthy();
     expect(screen.getByText(/\/steermate share/)).toBeTruthy();
+  });
+});
+
+describe("session detail", () => {
+  it("shows context usage and escalates the tone near the window limit", () => {
+    render(
+      <SessionView
+        session={session}
+        missing={false}
+        sessionsLoading={false}
+        conversation={{
+          ...initialConversation(),
+          status: "ready",
+          session: SessionInfoSchema.parse({
+            instanceId: session.instanceId,
+            sessionId: session.sessionId,
+            generation: session.generation,
+            pid: session.pid,
+            cwd: session.cwd,
+            name: session.name,
+            model: session.model,
+            modelProvider: session.modelProvider,
+            modelId: session.modelId,
+            state: session.state,
+            startedAt: session.startedAt,
+            lastActivityAt: session.lastActivityAt,
+            contextUsage: { tokens: 75_000, contextWindow: 100_000, percent: 75 },
+          }),
+          contextUsage: { tokens: 75_000, contextWindow: 100_000, percent: 75 },
+        }}
+        connectionState="connected"
+        controlAllowed={false}
+        draft=""
+        onDraftChange={() => undefined}
+        onBack={() => undefined}
+        onSend={accepted}
+        onSteer={accepted}
+        onFollowUp={accepted}
+        onAbort={accepted}
+      />,
+    );
+
+    const usage = screen.getByText("context").closest(".context-usage");
+    expect(usage?.textContent).toContain("75%");
+    expect(usage?.className).toContain("context-usage--high");
   });
 });
 

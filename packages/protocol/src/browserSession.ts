@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { TimestampSchema } from "./identity.js";
+import { ContextUsageSchema, TimestampSchema } from "./identity.js";
 
 export const BrowserCapabilitySchema = z.enum(["read", "control"]);
 export type BrowserCapability = z.infer<typeof BrowserCapabilitySchema>;
@@ -41,6 +41,7 @@ export const BrowserSessionSummarySchema = z
     shared: z.literal(true),
     control: z.boolean(),
     connectionState: z.literal("connected"),
+    contextUsage: ContextUsageSchema.optional(),
   })
   .strict();
 

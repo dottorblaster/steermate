@@ -75,6 +75,7 @@ class E2eExtension {
       state: "idle",
       startedAt: Date.now(),
       lastActivityAt: Date.now(),
+      contextUsage: { tokens: 25_000, contextWindow: 100_000, percent: 25 },
     });
     this.messages = messages;
     this.client = new IpcClient({

@@ -201,6 +201,7 @@ export function useSessionWorkspace({
         message.event.type === "session.state_changed" ||
         message.event.type === "session.info_changed" ||
         message.event.type === "session.model_changed" ||
+        message.event.type === "session.context_usage_changed" ||
         message.event.type === "agent.started" ||
         message.event.type === "agent.settled"
       ) {

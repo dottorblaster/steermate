@@ -2,6 +2,7 @@ import type {
   BrowserResyncReason,
   BrowserStreamEvent,
   BrowserStreamIdentity,
+  ContextUsage,
   JsonValue,
   SessionEvent,
   SessionInfo,
@@ -49,6 +50,7 @@ export interface ConversationState {
   branch?: SnapshotBranch;
   model?: SnapshotModel;
   thinkingLevel?: string;
+  contextUsage?: ContextUsage;
   messages: SnapshotMessage[];
   tools: Map<string, ToolExecutionState>;
   streaming: Set<string>;
@@ -98,6 +100,7 @@ export function loadSnapshot(
     branch: { ...snapshot.branch },
     model: snapshot.model ? { ...snapshot.model } : undefined,
     thinkingLevel: snapshot.thinkingLevel,
+    contextUsage: snapshot.session.contextUsage ? { ...snapshot.session.contextUsage } : undefined,
     messages: snapshot.messages.map(cloneMessage),
     tools: new Map(),
     streaming: new Set(),
@@ -328,6 +331,20 @@ export function applySessionEvent(
           : { leafId: event.leafId, entryCount: 0 },
       };
 
+    case "session.context_usage_changed": {
+      const contextUsage = event.contextUsage ? { ...event.contextUsage } : undefined;
+
+      return {
+        ...state,
+        contextUsage,
+        session: state.session
+          ? contextUsage
+            ? { ...state.session, contextUsage }
+            : withoutContextUsage(state.session)
+          : undefined,
+      };
+    }
+
     case "agent.started":
       return { ...state, agentState: "running" };
 
@@ -370,6 +387,12 @@ export function applySessionEvent(
         ],
       };
   }
+}
+
+function withoutContextUsage(session: SessionInfo): SessionInfo {
+  const next = { ...session };
+  delete next.contextUsage;
+  return next;
 }
 
 function upsertMessage(messages: SnapshotMessage[], message: SnapshotMessage): SnapshotMessage[] {

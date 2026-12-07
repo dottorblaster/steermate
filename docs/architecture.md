@@ -152,7 +152,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.4` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.5` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
@@ -191,6 +191,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - Sharing defaults to off. `/steermate enable` establishes daemon connectivity without registering a session. `/steermate share` registers the current session and sets shared/control. `/steermate unshare` sets both off and unregisters. `/steermate disable` stops the connection.
 - `/steermate pair` creates a single-use browser pairing code through the existing daemon connection and shows the code, expiry, capabilities, and browser URL in Pi. `read-only` limits the browser session to reads. Pairing is daemon-wide, reports when no session is shared, never logs the code, and never enters model context.
 - `/steermate restart` stops the running per-user daemon (verified against its lock file) and relaunches it from the current Pi environment, then restores the active registration and sharing state. It is the supported way to apply `STEERMATE_*` environment changes, because the daemon is a per-user singleton that reads its configuration only at startup. Browser sessions are in-memory and must pair again after a restart.
+- Context-window usage comes from `ctx.getContextUsage()`, is rounded and clamped to `0..100`, and is refreshed on model selection, assistant message completion, agent settle, and snapshot capture. It travels in `SessionInfo`, snapshots, and a deduplicated `session.context_usage_changed` event, so both browser discovery and the active conversation stay current without estimate churn.
 - `shared` allows snapshot reads. `control` allows prompt, steer, follow-up, and abort. Control cannot be enabled without sharing.
 - Remote prompts use `pi.sendUserMessage()` and never expand slash commands/templates. Steering and follow-up require a running agent and use native `deliverAs`. Idle steering/follow-up is rejected explicitly; ordinary idle prompts use ordinary user-message semantics.
 - Agent state is `waiting` when a blocking local UI prompt is active, otherwise `running` while the agent loop is active, otherwise `idle`. `agent_end` does not mark idle; `agent_settled` does.
