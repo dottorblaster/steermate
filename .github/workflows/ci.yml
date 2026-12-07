@@ -29,6 +29,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
       - run: node scripts/ipc-demo.mjs
       - run: node scripts/phase2-demo.mjs
       - run: node scripts/phase4-demo.mjs

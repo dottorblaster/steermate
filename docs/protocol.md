@@ -18,7 +18,7 @@ Phase 4 builds on the Phase 1–3 transport with an authenticated browser surfac
 - Browser stream identities, daemon epochs, sequence cursors, bounded replay, and snapshot checkpoints.
 - Structured wire errors and bounded NDJSON framing.
 
-Phase 4 does not implement the React session dashboard. It provides the browser transport and server-side contracts that Phase 5 will consume.
+Phase 5 consumes these browser contracts in the React web application. Protocol version `1.3` is unchanged by the frontend implementation.
 
 ## Version negotiation
 

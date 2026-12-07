@@ -72,9 +72,13 @@ The extension must not create agent loops, own conversation state, or block Pi e
 
 ### Web application
 
-- Mobile-first React SPA.
-- Lists shared sessions, displays conversation activity and tool calls, and sends prompts, steering messages, follow-ups, and aborts.
-- Holds only disposable client projections of Pi state.
+- Responsive React SPA with a desktop two-pane session layout and a mobile list/detail flow.
+- Authenticates only through the existing local pairing flow and HttpOnly browser session cookie.
+- Lists explicitly shared sessions and renders synchronized snapshots plus live agent, message, tool, and interaction events.
+- Uses a pure conversation reducer with stable message/tool IDs, sequence checks, duplicate suppression, and explicit recovery states.
+- Sends ordinary prompts, native steering, queued follow-ups, and cancellation through the browser WebSocket command route.
+- Renders untrusted model/tool content as safe Markdown with raw HTML disabled; tool output remains data, never executable markup.
+- Holds only disposable in-memory projections of Pi state; no conversation history or authentication secret is persisted in browser storage.
 - Never talks to model providers and never requires model credentials.
 
 ## Source of truth and identity
@@ -144,7 +148,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - `ctx.sessionManager` exposes read-only session data including `getCwd()`, `getSessionId()`, `getSessionFile()`, `getSessionName()`, `getEntries()`, and `getLeafId()`.
 - Agent events include `agent_start`, `agent_end`, `agent_before_settle`, and `agent_settled`. The settled event reports `aborted`.
 - Streaming and tool events include `message_start`, `message_update`, `message_end`, `tool_execution_start`, `tool_execution_update`, and `tool_execution_end`.
-- `ui_prompt_start` and `ui_prompt_end` expose that Pi is waiting on a blocking extension prompt, including prompt kind and optional title. No public API was found to answer another extension's prompt remotely. Remote resolution is therefore out of scope; the web UI will show a waiting state.
+- `ui_prompt_start` and `ui_prompt_end` expose that Pi is waiting on a blocking extension prompt, including prompt kind and optional title. No public API was found to answer another extension's prompt remotely. Remote resolution is therefore out of scope; the web UI shows a waiting state.
 
 ## Phase 1 transport decisions
 
@@ -213,6 +217,24 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 - An idle browser connection does not cancel daemon idle shutdown. If idle shutdown is configured and no Pi instances remain, the daemon exits after its grace period and closes browser clients with a shutdown notice.
 - Browser authentication and event buffers are ephemeral. A daemon restart invalidates cookies, subscriptions, and all replay cursors.
 
+## Phase 5 web application decisions
+
+- The frontend is organized into pure transport, auth, session/conversation, and rendering layers. React components consume validated state and do not parse WebSocket frames.
+- The browser transport uses the native WebSocket API and the Phase 4 protocol schemas. Request IDs are unique, timed out requests report an uncertain outcome, and state-changing commands are never retried automatically.
+- The connection manager owns one socket attempt at a time, bounded exponential backoff with jitter, online/visibility recovery, auth-required detection, and terminal protocol-incompatible handling. It does not create duplicate sockets or retry after explicit logout.
+- Authentication remains cookie-based. The pairing code is never stored in a URL or local storage. Pairing errors are mapped to safe actionable messages; session expiry/revocation returns the application to pairing and unmounts sensitive state.
+- The session list only renders server-authorized shared sessions. Browser capability and per-session control are both required before command controls are offered; backend authorization remains authoritative.
+- The conversation reducer is independent of React. It treats snapshots as the initial authoritative state, applies only the next sequence, ignores duplicates, updates messages by stable ID, keeps tool associations by `toolCallId`, and enters recovery on a gap or stream mismatch.
+- Reconnection restores a subscription with the last applied cursor and stream identity. Replay is applied before live events. Replay gaps and explicit resynchronization messages discard continuity and request a fresh snapshot. Generation changes replace state rather than merging old and new conversations.
+- Message streaming uses start/delta/completion semantics. Deltas append only to text/thinking content; completed messages are authoritative replacements. Tool-call argument deltas are not treated as JSON text, and completed messages/tool events provide the final representation.
+- Markdown uses a safe renderer with raw HTML disabled, URL validation, external-link `noopener noreferrer`, GFM tables/lists, and bounded code/output containers. Unsupported images and unknown content have explicit fallbacks.
+- Tool executions are collapsible, preserve arguments and truncation metadata, support parallel calls by stable ID, and do not reorder results by completion time.
+- The composer preserves the draft until a command is accepted. Timeout/failure leaves the draft in place; successful acceptance clears only the submitted text. Stop is available independently of the input.
+- Smart auto-scroll follows live output only when the user is near the bottom. Scrolling upward disables following and exposes a jump-to-latest control. No list virtualization is used before measured need.
+- The session detail view distinguishes browser connection state from agent state, supports waiting/disconnected states, and removes live data on sharing revocation or auth expiration.
+- Desktop uses a compact sidebar and flexible conversation pane. Mobile uses full-screen list/detail navigation with safe-area padding, a reachable composer, local code scrolling, and visible back navigation.
+- Theme choice is an optional local UI preference only. Conversation history, pairing codes, tokens, and authentication state are never persisted.
+
 ## Verified Phase 3 Pi compatibility
 
 Verified against `@earendil-works/pi-coding-agent` 1.8.0 and its installed declarations:
@@ -269,7 +291,7 @@ Run the daemon directly with `node <daemon-entry>` when debugging or when automa
 
 - The extension package now has a real Pi factory, native lifecycle/event adaptation, snapshots, sharing, and remote command execution.
 - The daemon executable, runtime resolution, singleton locking, session registry, heartbeat sweep, idle shutdown, structured logging, command routing, and extension event validation are implemented.
-- Browser transport, pairing/authentication, per-session authorization, event replay, and snapshot synchronization are implemented. The interactive web UI remains Phase 5.
+- Browser transport, pairing/authentication, per-session authorization, event replay, snapshot synchronization, and the interactive React web UI are implemented.
 - Remote prompt/steer/follow-up/abort behavior is mock- and socket-integration-tested. Real live-model delivery was not exercised because CI and the smoke environment do not require model credentials.
 - Browser authentication uses HttpOnly SameSite cookies and server-side opaque sessions. Long-lived credentials are not stored in local storage.
 - The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.

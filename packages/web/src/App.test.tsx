@@ -1,13 +1,23 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("App", () => {
-  it("renders the product name and tagline", () => {
+  it("shows the pairing experience when unauthenticated", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ authenticated: false }), { status: 200 })),
+    );
+
     render(<App />);
 
-    expect(screen.getByRole("heading", { name: "Steermate" })).toBeTruthy();
-    expect(screen.getByText("Your Pi sessions. Any screen. Same agent.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Pair this browser" })).toBeTruthy();
+    expect(screen.getByText("Steermate")).toBeTruthy();
+    expect(screen.getByLabelText("Pairing code")).toBeTruthy();
   });
 });

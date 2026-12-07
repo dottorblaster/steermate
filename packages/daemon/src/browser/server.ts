@@ -146,6 +146,13 @@ export class BrowserServer {
     return this.options.getSessions().filter((record) => record.shared).length;
   }
 
+  disconnectAll(reason = "transport_reset"): void {
+    for (const connection of [...this.connections.values()]) {
+      connection.sendNotice("warning", "connection_reset", "The browser connection was reset");
+      connection.close(1012, reason);
+    }
+  }
+
   createPairing(capabilities?: BrowserCapability[]): {
     code: string;
     expiresAt: number;

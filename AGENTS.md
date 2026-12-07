@@ -30,6 +30,11 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 - The extension owns event sequence numbers. Snapshots carry a watermark taken at a synchronous snapshot checkpoint; daemon replay must never silently skip a gap.
 - Browser event buffers, replay ranges, request caches, outbound queues, frames, and connection counts are bounded. Slow consumers are disconnected.
 - Browser session tokens, pairing codes, CSRF tokens, and cookies must never be logged. Browser authentication is in-memory unless a future phase explicitly adds protected persistence.
+- The web app uses the Phase 4 browser protocol. React components must not parse raw WebSocket frames; validate transport messages and reduce them into pure application state.
+- Conversation reconstruction is deterministic and sequence-aware. Do not duplicate messages, concatenate deltas in components, or ignore replay gaps.
+- No authentication secret, pairing code, or conversation history goes into localStorage, service workers, or other persistent browser storage.
+- Render untrusted model/tool content with raw HTML disabled and safe external-link handling. Never use `dangerouslySetInnerHTML` for Pi content.
+- State-changing UI actions must not be automatically replayed. Preserve drafts on failure or uncertain outcomes.
 
 ## Implementation rules
 
@@ -48,7 +53,7 @@ Persistent engineering constraints for Steermate. Detailed tasks live in [ROADMA
 
 - Unit tests for schemas, parsing, registry, buffering, authorization, and identities.
 - Integration tests for IPC, multiple sessions, daemon startup/restart, and recovery.
-- Browser transport tests for authentication, authorization, session isolation, command routing, replay, snapshot synchronization, and reconnection. UI rendering tests belong to Phase 5.
+- Browser transport tests for authentication, authorization, session isolation, command routing, replay, snapshot synchronization, and reconnection. React rendering, reducer, and Playwright end-to-end tests cover the web application.
 - Standard CI must not require model API credentials.
 - Keep the lockfile frozen in CI. Never publish, push, or create releases without approval.
 - Run `pnpm check` before handing off changes.

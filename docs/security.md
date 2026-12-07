@@ -84,6 +84,18 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 - Slow consumers are disconnected at bounded outbound queue limits; event processing never waits on a WebSocket write. Per-client request, command, connection, frame, subscription, replay-buffer, and HTTP-body limits are configured and documented.
 - Browser request IDs are deduplicated within a bounded cache. State-changing commands are never replayed automatically, and timeout errors explicitly describe an uncertain outcome.
 
+## Web application security
+
+- The UI uses only the existing authenticated HTTP/WebSocket transport. There is no second auth system, unauthenticated session API, or client-side authorization bypass.
+- Pairing codes are never placed in URLs or localStorage and are discarded after submission. Browser session tokens remain HttpOnly cookies managed by the daemon.
+- Conversation history, tool output, snapshots, and drafts remain in memory only. Logout or authentication expiry unmounts the application and clears live projections. No service worker caches conversations.
+- Theme preference is the only local UI setting persisted; it contains no authentication or conversation data.
+- Markdown disables raw HTML. Links are restricted to HTTP(S), use `noopener noreferrer`, and tool output is rendered as text/data rather than executable markup.
+- External image bytes and unsupported content are not rendered as active resources; they receive explicit fallback text.
+- Commands are not automatically retried after a reconnect. Timeout feedback states that the outcome is uncertain and preserves the draft rather than implying delivery.
+- Browser capability decisions only hide controls; the daemon and extension still enforce read/control permissions for every operation.
+- Playwright tests run against the real daemon and browser transport with simulated extension clients. They do not replace backend authorization tests.
+
 ## Reverse proxy deployment
 
 - Bind Steermate to loopback and place it behind an authenticated TLS proxy such as Tailscale Serve or an equivalent private access layer.
@@ -171,7 +183,7 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Peer credential checks and socket ownership verification remain unimplemented; local socket access relies on filesystem permissions.
 - Browser event replay is bounded and ephemeral. There is no persistence across daemon restart.
 - Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement remains outstanding without provider credentials.
-- Browser pairing and authorization are tested with HTTP/WebSocket clients, not yet through the Phase 5 React interface.
-- Markdown rendering and sanitizer selection remain Phase 5 concerns; tool output must never be executed as markup.
+- Browser pairing, authorization, reconnect, replay-gap, and revocation flows are covered through the React application by the Playwright suite.
+- Markdown rendering uses a raw-HTML-disabled renderer; future rich content must preserve that boundary.
 - OS-specific runtime directory fallbacks beyond Linux/macOS remain limited.
 - Rate limiting for Unix socket IPC clients remains separate from browser request limits.

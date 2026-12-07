@@ -425,3 +425,8 @@ export function parseCommandResult<TType extends CommandType>(
 ): CommandResultOfType<TType> {
   return getCommandDefinition(type).result.parse(value) as CommandResultOfType<TType>;
 }
+
+export type SessionsListResult = z.infer<typeof SessionsListResultSchema>;
+export type SessionSubscribeResult = z.infer<typeof SessionSubscribeResultSchema>;
+export type SessionSnapshotResult = z.infer<typeof SessionSnapshotResultSchema>;
+export type SessionUnsubscribeResult = z.infer<typeof SessionUnsubscribeResultSchema>;

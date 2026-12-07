@@ -119,22 +119,29 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 5 — Web application
 
-- [ ] Implement browser transport client.
-- [ ] Implement authentication interface.
-- [ ] Implement session list.
-- [ ] Implement session detail view.
-- [ ] Implement conversation state management.
-- [ ] Implement streaming message rendering.
-- [ ] Implement safe Markdown rendering.
-- [ ] Implement code block rendering.
-- [ ] Implement collapsible tool calls.
-- [ ] Implement the message composer.
-- [ ] Implement steer, queue, and stop actions.
-- [ ] Implement responsive mobile layout.
-- [ ] Implement desktop sidebar layout.
-- [ ] Implement light and dark themes.
-- [ ] Implement reconnect indicators.
-- [ ] Add Playwright end-to-end tests.
+- [x] Implement the typed browser transport client and handshake.
+- [x] Implement request correlation, timeouts, structured errors, and no automatic command replay.
+- [x] Implement the connection manager with bounded exponential backoff and jitter.
+- [x] Implement authentication state verification, pairing, errors, logout, and expiration handling.
+- [x] Implement session discovery and shared/unshared visibility.
+- [x] Implement the session list, compact statuses, and desktop sidebar.
+- [x] Implement the session detail view and mobile list/detail navigation.
+- [x] Implement the deterministic conversation reducer and snapshot loading.
+- [x] Implement message starts, deltas, completions, duplicate checks, and sequence-gap recovery.
+- [x] Implement streaming message rendering and stable message identity.
+- [x] Implement safe Markdown, tables, links, inline code, and code blocks with copy actions.
+- [x] Implement tool execution rendering, parallel tool association, failures, truncation, and expand/collapse.
+- [x] Implement the message composer with Send, Steer, Queue, and Stop.
+- [x] Implement command acknowledgment, uncertain-outcome handling, and generation targeting.
+- [x] Implement read-only and permission-revocation UI behavior.
+- [x] Implement replay recovery, resynchronization, and session switching.
+- [x] Implement smart auto-scroll and jump-to-latest behavior.
+- [x] Implement light, dark, and system themes plus reduced-motion support.
+- [x] Implement accessible controls, labels, focus states, and live status announcements.
+- [x] Add unit/component tests for transport, auth, reducers, rendering, and the composer.
+- [x] Add the daemon-backed Playwright end-to-end suite.
+- [x] Add the real Pi 1.8.0 browser UI smoke test.
+- [x] Update README, architecture, security, and roadmap documentation.
 
 ## Phase 6 — Packaging and release
 
@@ -216,4 +223,17 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added deterministic tests for event-before/during/after snapshot, concurrent tool events, buffer exhaustion, generation replacement, daemon epoch restart, IPC interruption, duplicate delivery, auth revocation, reconnect replay, and end-to-end reconstruction.
 - Added 212 passing tests at the Phase 4 checkpoint. The cross-process Phase 4 demo passed with two simulated extensions, authenticated browser discovery, isolated subscriptions, steering, replay, gap detection, fresh resynchronization, sharing revocation, and clean resource removal.
 - The real Pi 1.8.0 smoke test passed with authenticated browser discovery and an empty real-session snapshot/subscription, in addition to daemon crash recovery and session replacement cleanup.
-- Live-model prompt/steer/follow-up/abort delivery and populated real-session snapshots remain unverified without provider credentials. The React dashboard remains Phase 5.
+- Live-model prompt/steer/follow-up/abort delivery and populated real-session snapshots remain unverified without provider credentials. The React dashboard was still Phase 5 at that checkpoint.
+
+### 2026-12-07 — Phase 5
+
+- Implemented a typed browser transport client and connection manager over the Phase 4 protocol, including handshake, validation, request correlation, timeouts, structured errors, reconnect backoff, auth interruptions, and no automatic command replay.
+- Implemented the React pairing and authentication experience with the existing HttpOnly cookie flow, accurate local pairing instructions, logout, expiration handling, and no browser credential persistence.
+- Implemented shared-session discovery, desktop/mobile navigation, compact metadata, empty/error/loading states, and read-only capability handling.
+- Implemented a pure deterministic conversation reducer with snapshot loading, message start/delta/completion updates, duplicate suppression, sequence-gap detection, generation changes, replay application, tool association, and agent/interaction state.
+- Implemented safe Markdown rendering with no raw HTML, constrained external links, GFM tables, code blocks with copy actions, unsupported content fallbacks, and collapsible tool executions with truncation indicators.
+- Implemented the composer for ordinary prompts, native steering, queued follow-ups, and cancellation, preserving drafts on failure or uncertain outcomes.
+- Implemented reconnect/replay recovery, fresh-snapshot resynchronization, sharing revocation cleanup, session switching, smart auto-scroll, desktop two-pane layout, mobile list/detail flow, light/dark/system themes, and reduced-motion support.
+- Added 246 passing unit/component/integration tests and 12 passing Playwright E2E tests against the real daemon/browser transport with simulated Pi extensions.
+- The real Pi 1.8.0 browser UI smoke test passed: pairing, session discovery, snapshot rendering, sharing revocation, Pi operational state, and daemon shutdown.
+- Live-model streaming, populated real-session snapshots, real steering/follow-up testing, and cancellation settlement remain unverified without model credentials. Packaging remains Phase 6.
