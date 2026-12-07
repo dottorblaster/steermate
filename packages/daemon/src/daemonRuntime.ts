@@ -5,6 +5,7 @@ import {
   DaemonInstanceIdSchema,
   PROTOCOL_VERSION,
   ProtocolError,
+  type BrowserBinding,
   type Command,
   type CommandResultOfType,
   type ConnectionId,
@@ -688,13 +689,30 @@ export class SteermateDaemon {
   }
 
   private daemonInfo(): DaemonInfo {
+    const browser = this.browserBinding();
+
     return DaemonInfoSchema.parse({
       instanceId: this.instanceId,
       pid: process.pid,
       startedAt: this.startedAt,
       protocolVersion: PROTOCOL_VERSION,
       idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
+      ...(browser ? { browser } : {}),
     });
+  }
+
+  private browserBinding(): BrowserBinding | undefined {
+    const address = this.browserServer?.address;
+
+    if (!address) {
+      return undefined;
+    }
+
+    const publicOrigin = this.config.browser.publicOrigin;
+
+    return publicOrigin === undefined
+      ? { host: address.host, port: address.port }
+      : { host: address.host, port: address.port, publicOrigin };
   }
 }
 

@@ -152,7 +152,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.3` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.4` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.

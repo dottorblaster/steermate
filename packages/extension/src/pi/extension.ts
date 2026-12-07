@@ -5,6 +5,7 @@ import {
   ProtocolError,
   SessionInfoSchema,
   WireErrorCodeSchema,
+  type BrowserBinding,
   type Command,
   type SessionEvent,
   type SessionIdentity,
@@ -898,6 +899,7 @@ export class SteermatePiExtension {
       `Steermate: ${this.enabled ? "enabled" : "disabled"}`,
       `Connection: ${status?.state ?? "not started"}`,
       `Daemon: ${status?.daemon ? `pid ${status.daemon.pid}, ${status.daemon.instanceId}` : "unavailable"}`,
+      `Browser: ${formatBrowserBinding(status?.daemon?.browser)}`,
       `Session: ${active ? `${active.session.sessionId} (generation ${active.session.generation})` : "none"}`,
       `Sharing: ${this.shared ? "shared" : "not shared"}${this.shared ? `, control ${this.control ? "on" : "off"}` : ""}`,
     ];
@@ -929,6 +931,18 @@ export class SteermatePiExtension {
 
 function cloneSession(session: SessionInfo): SessionInfo {
   return { ...session };
+}
+
+function formatBrowserBinding(binding: BrowserBinding | undefined): string {
+  if (!binding) {
+    return "disabled";
+  }
+
+  const host = binding.host.includes(":") ? `[${binding.host}]` : binding.host;
+  const address = `${host}:${binding.port}`;
+  return binding.publicOrigin === undefined
+    ? address
+    : `${address} (public ${binding.publicOrigin})`;
 }
 
 export default function steermate(pi: ExtensionAPI): void {

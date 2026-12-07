@@ -237,3 +237,8 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added 246 passing unit/component/integration tests and 12 passing Playwright E2E tests against the real daemon/browser transport with simulated Pi extensions.
 - The real Pi 1.8.0 browser UI smoke test passed: pairing, session discovery, snapshot rendering, sharing revocation, Pi operational state, and daemon shutdown.
 - Live-model streaming, populated real-session snapshots, real steering/follow-up testing, and cancellation settlement remain unverified without model credentials. Packaging remains Phase 6.
+
+### 2026-12-07 — Daemon browser binding visibility
+
+- Added optional `browser` binding metadata (`host`, `port`, `publicOrigin`) to protocol `daemon.info` as an additive `1.4` change, sourced from the actual HTTP listen address.
+- `/steermate status` now reports the browser binding, so a daemon started with a stale or partial environment (for example a loopback-only daemon reused after `STEERMATE_HTTP_HOST` changed) is visible instead of silently unreachable.

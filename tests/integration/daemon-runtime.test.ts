@@ -3,7 +3,12 @@ import { createServer } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Logger, SteermateDaemon, resolveDaemonConfig, type DaemonConfig } from "@steermate/daemon";
+import {
+  Logger,
+  SteermateDaemon,
+  resolveDaemonConfig,
+  type DaemonConfigOverrides,
+} from "@steermate/daemon";
 import { IpcClient } from "@steermate/extension";
 import { SessionIdSchema, type SessionInfo } from "@steermate/protocol";
 
@@ -25,7 +30,7 @@ afterEach(async () => {
 
 const silentLogger = new Logger({ level: "error", sink: () => undefined });
 
-function daemonConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig> = {}) {
+function daemonConfig(runtimeDirectory: string, overrides: DaemonConfigOverrides = {}) {
   return resolveDaemonConfig({
     runtimeDirectory,
     startupTimeoutMs: 1_000,
@@ -39,7 +44,7 @@ function daemonConfig(runtimeDirectory: string, overrides: Partial<DaemonConfig>
 }
 
 async function startDaemon(
-  configOverrides: Partial<DaemonConfig> = {},
+  configOverrides: DaemonConfigOverrides = {},
 ): Promise<{ daemon: SteermateDaemon; directory: string }> {
   const temp = await createTempSocket();
   const daemon = new SteermateDaemon({
@@ -177,6 +182,7 @@ describe("daemon runtime", () => {
     const daemonInfo = await client.request({ type: "daemon.info", payload: {} });
     expect(daemonInfo.daemon.instanceId).toBe(daemon.instanceId);
     expect(daemonInfo.daemon.pid).toBe(process.pid);
+    expect(daemonInfo.daemon.browser).toBeUndefined();
 
     await register(client, session);
     expect(daemon.status.sessionCount).toBe(1);
@@ -193,6 +199,28 @@ describe("daemon runtime", () => {
       payload: { target: identityOf(session) },
     });
     expect(daemon.status.sessionCount).toBe(0);
+  });
+
+  it("reports the browser binding in daemon info", async () => {
+    const { daemon } = await startDaemon({
+      browser: {
+        enabled: true,
+        host: "127.0.0.1",
+        port: 0,
+        publicOrigin: "http://steermate.example:7420",
+      },
+    });
+    const client = await connectClient(daemon);
+    const port = daemon.status.browser?.port;
+
+    expect(port).toBeGreaterThan(0);
+
+    const daemonInfo = await client.request({ type: "daemon.info", payload: {} });
+    expect(daemonInfo.daemon.browser).toEqual({
+      host: "127.0.0.1",
+      port,
+      publicOrigin: "http://steermate.example:7420",
+    });
   });
 
   it("rejects heartbeat and unregister commands for missing registrations", async () => {

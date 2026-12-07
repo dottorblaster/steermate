@@ -2,7 +2,13 @@ import { rm } from "node:fs/promises";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Logger, SteermateDaemon, resolveDaemonConfig, type DaemonConfig } from "@steermate/daemon";
+import {
+  Logger,
+  SteermateDaemon,
+  resolveDaemonConfig,
+  type DaemonConfig,
+  type DaemonConfigOverrides,
+} from "@steermate/daemon";
 import { SteermatePiExtension, type SteermatePiExtensionStatus } from "@steermate/extension";
 import {
   InstanceIdSchema,
@@ -27,7 +33,10 @@ afterEach(async () => {
   await runCleanups(cleanups);
 });
 
-function daemonConfig(runtimeDirectory: string): DaemonConfig {
+function daemonConfig(
+  runtimeDirectory: string,
+  overrides: DaemonConfigOverrides = {},
+): DaemonConfig {
   return resolveDaemonConfig({
     runtimeDirectory,
     startupTimeoutMs: 1_000,
@@ -36,17 +45,21 @@ function daemonConfig(runtimeDirectory: string): DaemonConfig {
     heartbeatTimeoutMs: 200,
     heartbeatSweepIntervalMs: 20,
     browser: { enabled: false },
+    ...overrides,
   });
 }
 
-async function startDaemonAt(directory: string): Promise<{
+async function startDaemonAt(
+  directory: string,
+  overrides: DaemonConfigOverrides = {},
+): Promise<{
   daemon: SteermateDaemon;
   directory: string;
   events: EventEnvelope[];
 }> {
   const events: EventEnvelope[] = [];
   const daemon = new SteermateDaemon({
-    config: daemonConfig(directory),
+    config: daemonConfig(directory, overrides),
     logger: silentLogger,
     onExtensionEvent: (event) => {
       events.push(event);
@@ -61,14 +74,14 @@ async function startDaemonAt(directory: string): Promise<{
   return { daemon, directory, events };
 }
 
-async function startDaemon(): Promise<{
+async function startDaemon(overrides: DaemonConfigOverrides = {}): Promise<{
   daemon: SteermateDaemon;
   directory: string;
   events: EventEnvelope[];
 }> {
   const temp = await createTempSocket();
   cleanups.push(() => rm(temp.dir, { recursive: true, force: true }));
-  return startDaemonAt(temp.dir);
+  return startDaemonAt(temp.dir, overrides);
 }
 
 function createRuntime(pi: MockPi, directory: string): SteermatePiExtension {
@@ -528,11 +541,34 @@ describe("Pi extension adapter", () => {
     expect(first.runtime.getStatus().session?.sessionId).toBe("session-test");
   });
 
+  it("reports the browser binding in local status", async () => {
+    const { daemon, directory } = await startDaemon({
+      browser: { enabled: true, host: "127.0.0.1", port: 0 },
+    });
+    const pi = new MockPi();
+    const runtime = createRuntime(pi, directory);
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("enable");
+    await waitFor(
+      () => runtime.getStatus().supervisor?.state === "connected",
+      2_000,
+      "supervisor connection",
+    );
+
+    const port = daemon.status.browser?.port;
+    expect(port).toBeGreaterThan(0);
+
+    await pi.invokeCommand("status");
+    expect(pi.ui.notifications.at(-1)?.message).toContain(`Browser: 127.0.0.1:${port}`);
+  });
+
   it("reports local status and supports share without enable", async () => {
     const { pi, runtime } = await startSharedRuntime();
 
     await pi.invokeCommand("status");
     expect(pi.ui.notifications.at(-1)?.message).toContain("Steermate: enabled");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("Browser: disabled");
     expect(pi.ui.statuses.get("steermate")).toContain("connected");
 
     await pi.invokeCommand("disable");

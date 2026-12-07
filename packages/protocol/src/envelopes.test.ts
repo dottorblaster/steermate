@@ -210,11 +210,36 @@ describe("protocol envelopes", () => {
           startedAt: 1_700_000_000_000,
           protocolVersion: PROTOCOL_VERSION,
           idleShutdownTimeoutMs: 60_000,
+          browser: {
+            host: "127.0.0.1",
+            port: 7420,
+            publicOrigin: "https://steermate.example",
+          },
         },
       }),
     ).toMatchObject({
-      daemon: { instanceId: "daemon-1", pid: 123 },
+      daemon: {
+        instanceId: "daemon-1",
+        pid: 123,
+        browser: {
+          host: "127.0.0.1",
+          port: 7420,
+          publicOrigin: "https://steermate.example",
+        },
+      },
     });
+
+    expect(() =>
+      parseCommandResult("daemon.info", {
+        daemon: {
+          instanceId: "daemon-1",
+          pid: 123,
+          startedAt: 1,
+          protocolVersion: PROTOCOL_VERSION,
+          browser: { host: "127.0.0.1", port: 0 },
+        },
+      }),
+    ).toThrow();
 
     expect(() =>
       parseCommandResult("daemon.info", {

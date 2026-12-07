@@ -63,6 +63,16 @@ export const SessionInfoSchema = z
 
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
 
+export const BrowserBindingSchema = z
+  .object({
+    host: z.string().min(1).max(255),
+    port: z.number().int().min(1).max(65_535),
+    publicOrigin: z.string().min(1).max(2_048).optional(),
+  })
+  .strict();
+
+export type BrowserBinding = z.infer<typeof BrowserBindingSchema>;
+
 export const DaemonInfoSchema = z
   .object({
     instanceId: DaemonInstanceIdSchema,
@@ -70,6 +80,7 @@ export const DaemonInfoSchema = z
     startedAt: TimestampSchema,
     protocolVersion: ProtocolVersionSchema,
     idleShutdownTimeoutMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    browser: BrowserBindingSchema.optional(),
   })
   .strict();
 
