@@ -25,6 +25,7 @@ import {
   type EventEnvelope,
   type HandshakeRequest,
   type PeerRole,
+  type ProtocolVersion,
   type RequestId,
   type ResponseEnvelope,
 } from "@steermate/protocol";
@@ -47,6 +48,7 @@ interface PendingServerRequest {
 export interface IpcRequestContext {
   connectionId: ConnectionId;
   role: PeerRole;
+  protocolVersion?: ProtocolVersion;
   sendEvent: (event: EventEnvelope) => boolean;
 }
 
@@ -540,6 +542,7 @@ export class IpcServer {
     this.clearHandshakeTimer(connection.id);
     connection.ready = true;
     connection.role = handshake.role;
+    connection.protocolVersion = handshake.version;
 
     connection.send({
       type: "handshake_response",
@@ -600,6 +603,7 @@ export class IpcServer {
     const context: IpcRequestContext = {
       connectionId: connection.id,
       role: connection.role ?? "extension",
+      protocolVersion: connection.protocolVersion,
       sendEvent: (event) => this.sendEvent(connection.id, event),
     };
 

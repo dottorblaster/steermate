@@ -10,6 +10,7 @@ import {
   encodeNdjson,
   type ConnectionId,
   type PeerRole,
+  type ProtocolVersion,
 } from "@steermate/protocol";
 
 export interface ServerConnectionCallbacks {
@@ -39,6 +40,7 @@ export class ServerConnection {
   readonly socket: Socket;
   ready = false;
   role: PeerRole | undefined;
+  protocolVersion: ProtocolVersion | undefined;
 
   private readonly maxFrameBytes: number;
   private readonly callbacks: ServerConnectionCallbacks;

@@ -5,6 +5,7 @@ import {
   ProtocolError,
   SessionInfoSchema,
   WireErrorCodeSchema,
+  formatProtocolVersion,
   type BrowserBinding,
   type BrowserCapability,
   type Command,
@@ -1011,11 +1012,32 @@ export class SteermatePiExtension {
     const lines = [
       `Steermate: ${this.enabled ? "enabled" : "disabled"}`,
       `Connection: ${status?.state ?? "not started"}`,
-      `Daemon: ${status?.daemon ? `pid ${status.daemon.pid}, ${status.daemon.instanceId}` : "unavailable"}`,
+      `Daemon: ${
+        status?.daemon
+          ? `pid ${status.daemon.pid}, ${status.daemon.instanceId}, protocol ${formatProtocolVersion(status.daemon.protocolVersion)}`
+          : "unavailable"
+      }`,
+      `Versions: extension ${status?.extensionVersion ?? "unknown"}, daemon ${status?.daemon?.packageVersion ?? "unknown"}`,
       `Browser: ${formatBrowserBinding(status?.daemon?.browser)}`,
       `Session: ${active ? `${active.session.sessionId} (generation ${active.session.generation})` : "none"}`,
       `Sharing: ${this.shared ? "shared" : "not shared"}${this.shared ? `, control ${this.control ? "on" : "off"}` : ""}`,
     ];
+
+    if (
+      status?.extensionVersion !== undefined &&
+      status.daemon?.packageVersion !== undefined &&
+      status.extensionVersion !== status.daemon.packageVersion
+    ) {
+      lines.push(
+        `Version mismatch: the running daemon is ${status.daemon.packageVersion}. Run /steermate restart when it is safe to replace it for every connected Pi session.`,
+      );
+    }
+
+    if (status?.state === "incompatible") {
+      lines.push(
+        "The running daemon uses an incompatible protocol. Stop it or run /steermate restart after confirming no other Pi session depends on it.",
+      );
+    }
 
     if (this.lastError) {
       lines.push(`Last error: ${this.lastError.code}: ${this.lastError.message}`);

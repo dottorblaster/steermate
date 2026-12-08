@@ -34,3 +34,45 @@ jobs:
       - run: node scripts/ipc-demo.mjs
       - run: node scripts/phase2-demo.mjs
       - run: node scripts/phase4-demo.mjs
+
+  package:
+    name: Package
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm pack:release
+      - run: pnpm test:package
+      - run: pnpm test:package:pi
+        env:
+          PI_BIN: ${{ github.workspace }}/node_modules/.bin/pi
+      - run: pnpm test:package:upgrade
+      - name: Validate tarball contents
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile } from "node:fs/promises";
+          const report = JSON.parse(await readFile("release/release-report.json", "utf8"));
+          if (report.fileCount < 8) throw new Error("Tarball is missing required files");
+          if (report.sha256.length !== 64) throw new Error("Tarball hash is invalid");
+          console.log(`Validated ${report.tarball}: ${report.fileCount} files, ${report.sha256}`);
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steermate-package
+          path: |
+            release/steermate-*.tgz
+            release/release-report.json
+            release/release-manifest.json
+          if-no-files-found: error
+          retention-days: 14

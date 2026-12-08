@@ -90,6 +90,7 @@ export const DaemonInfoSchema = z
     pid: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     startedAt: TimestampSchema,
     protocolVersion: ProtocolVersionSchema,
+    packageVersion: z.string().min(1).max(32).optional(),
     idleShutdownTimeoutMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     browser: BrowserBindingSchema.optional(),
   })

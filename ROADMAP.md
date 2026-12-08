@@ -146,22 +146,22 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 
 ## Phase 6 — Packaging and release
 
-- [ ] Build distributable extension.
-- [ ] Build distributable daemon.
-- [ ] Build frontend assets.
-- [ ] Assemble the publishable npm package.
-- [ ] Verify Pi package manifest.
-- [ ] Verify production dependency resolution.
-- [ ] Test npm tarball contents.
-- [ ] Test installation through Pi.
-- [ ] Test daemon startup from the installed package.
-- [ ] Test operation without pnpm or a compiler at runtime.
-- [ ] Test package upgrade behavior.
-- [ ] Document daemon protocol compatibility.
-- [ ] Document uninstall and shutdown behavior.
-- [ ] Document Tailscale deployment.
-- [ ] Add PWA capabilities if appropriate.
-- [ ] Prepare the initial v0.1.0 release.
+- [x] Build distributable extension.
+- [x] Build distributable daemon.
+- [x] Build frontend assets.
+- [x] Assemble the publishable npm package.
+- [x] Verify Pi package manifest.
+- [x] Verify production dependency resolution.
+- [x] Test npm tarball contents.
+- [x] Test installation through Pi with an isolated staged package.
+- [x] Test daemon startup from the installed package.
+- [x] Test operation without pnpm or a compiler at runtime.
+- [x] Test package upgrade behavior.
+- [x] Document daemon protocol compatibility.
+- [x] Document uninstall and shutdown behavior.
+- [x] Document Tailscale deployment.
+- [ ] Add PWA capabilities if appropriate. Deferred: the web app remains a normal authenticated SPA; offline conversation storage is intentionally out of scope.
+- [x] Prepare the initial v0.1.0 release artifact. Publication remains an explicitly authorized step.
 
 ## Progress notes
 
@@ -250,6 +250,21 @@ Steermate is implemented in independently testable phases. Mark a task complete 
 - Added `/steermate pair` and `/steermate pair read-only`, which create single-use browser pairing codes through the extension's existing daemon connection. Pi displays the code, expiry, capabilities, browser URL, and a warning when no session is shared; the code is never logged, stored, or placed in model context.
 - Kept `steermate-pair`/`pnpm pair` as a terminal-only and scripted fallback, and updated the pairing screen and documentation to lead with the native command.
 - Added integration coverage for pairing through a live daemon, HTTP redemption of the generated code, read-only capabilities, invalid arguments, and disconnected/disabled states.
+
+### 2026-12-07 — Phase 6 production packaging
+
+- Added `pnpm pack:release`, which builds the web application into a staging directory, bundles the extension, daemon, and pairing CLI directly from TypeScript source with esbuild, generates the single-package npm manifest, validates the tarball, and writes `release/steermate-<version>.tgz` plus reports.
+- Bundles resolved internal `@steermate/*` imports from source. The published package has no workspace dependencies, no lifecycle scripts, no source maps, and no development-only files. `zod` and `ws` remain external runtime dependencies; `@earendil-works/pi-coding-agent` stays a host-provided peer.
+- Added installed-path resolution for the daemon entry point and web assets, independent of the current working directory. `STEERMATE_WEB_ROOT` remains an explicit override.
+- Added optional `DaemonInfo.packageVersion` as additive protocol `1.6`, extension handshake package-version reporting, `/steermate status` version diagnostics, and an explicit incompatibility hint. Package versions remain independent of protocol versions.
+- Added isolated installed-package tests: the tarball is installed into a temporary npm prefix and unique `HOME`/XDG/runtime directories, the daemon runs from an unrelated working directory, the installed web UI and pairing CLI are exercised, a shared session is discovered through the installed extension bundle, a prompt is routed, and sharing is revoked.
+- Added a real Pi 1.8.0 packaged smoke test: two isolated RPC processes load the staged package, register against one daemon launched from the installed package path, serve the installed web UI, pair a browser, discover both sessions, read a real snapshot, unshare, exit cleanly, stop the daemon, and verify package removal preserves unrelated agent files.
+- Added an upgrade smoke test covering a compatible old daemon, explicit daemon replacement with a new package version on the same port, browser auth invalidation and re-pairing, sessions from mixed extension versions, and an incompatible protocol error with an `incompatible` supervisor state.
+- Added package tarball validation for required files, forbidden source/test/fixture/map/log/env files, workspace references, absolute development paths, unresolved internal imports, and lifecycle scripts.
+- Added `CHANGELOG.md`, production packaging documentation, Tailscale deployment guidance, upgrade/uninstall/data-retention behavior, and a reversible dogfooding migration procedure. Migration was documented, not executed, so the active development installation remained untouched.
+- Rechecked the npm name `steermate` on 2026-12-07: the registry returned 404. No package was published, no Git commit was created, and no release was pushed.
+- Verified `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (277 tests), `pnpm build`, the production packaging command, the isolated installed-package smoke test, the real Pi packaged smoke test, and the upgrade/uninstall smoke test.
+- Live-model prompt/steer/follow-up/abort delivery remains unverified without provider credentials. Interactive Pi prompts remain unsupported. Windows daemon IPC remains unsupported.
 
 ### 2026-12-07 — Context-window usage
 

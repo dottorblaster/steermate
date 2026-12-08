@@ -16,6 +16,7 @@ import {
 import {
   ensureRuntimeDirectory,
   probeDaemonSocket,
+  readPackageVersion,
   resolveRuntimePaths,
   type RuntimePaths,
 } from "@steermate/daemon/runtime";
@@ -40,6 +41,7 @@ export interface SupervisorLastError {
 
 export interface DaemonSupervisorStatus {
   state: SupervisorState;
+  extensionVersion?: string;
   session?: SessionInfo;
   daemon?: DaemonInfo;
   connectionId?: ConnectionId;
@@ -149,6 +151,7 @@ export class DaemonSupervisor {
   get status(): DaemonSupervisorStatus {
     return {
       state: this.state,
+      extensionVersion: readPackageVersion(import.meta.url),
       session: this.sessionValue ? { ...this.sessionValue } : undefined,
       daemon: this.daemonInfoValue,
       connectionId: this.connectionIdValue,
@@ -496,11 +499,15 @@ export class DaemonSupervisor {
   }
 
   private async connectOnce(): Promise<ConnectedDaemon> {
+    const packageVersion = readPackageVersion(import.meta.url);
     const client = new IpcClient({
       socketPath: this.paths.socketPath,
       requestTimeoutMs: this.requestTimeoutMs,
       handshakeTimeoutMs: this.handshakeTimeoutMs,
-      clientInfo: this.options.clientInfo,
+      clientInfo: this.options.clientInfo ?? {
+        name: "steermate-extension",
+        ...(packageVersion ? { version: packageVersion } : {}),
+      },
       onRequest: this.options.onRequest,
       onProtocolError: (error) => {
         this.report(error);

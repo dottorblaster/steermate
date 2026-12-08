@@ -18,11 +18,11 @@ Phase 4 builds on the Phase 1–3 transport with an authenticated browser surfac
 - Browser stream identities, daemon epochs, sequence cursors, bounded replay, and snapshot checkpoints.
 - Structured wire errors and bounded NDJSON framing.
 
-Phase 5 consumes these browser contracts in the React web application. Protocol version `1.3` is unchanged by the frontend implementation.
+Phase 5 consumes these browser contracts in the React web application. Phase 6 adds package-version diagnostics without changing browser command semantics. The current protocol version is `1.6`.
 
 ## Version negotiation
 
-The protocol identity is `steermate`. The current version is `1.5`.
+The protocol identity is `steermate`. The current version is `1.6`.
 
 ```typescript
 interface ProtocolVersion {
@@ -43,7 +43,7 @@ Different major versions, a newer client minor, duplicate handshakes, and non-ex
 
 The protocol version is independent of the npm package version. Backward-compatible additions normally increase the minor version. Incompatible envelope or semantic changes require a major increase.
 
-Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status` and the `daemon_stop_failed` lifecycle error code. Phase 5 also adds optional per-session context-window usage and the `session.context_usage_changed` event. These are additive within major version 1. Older minor clients may connect to a `1.5` server, while a `1.5` client rejects a server that only supports an older minor.
+Phase 2 added `daemon.info` and lifecycle error codes. Phase 3 added snapshot DTOs, normalized events, sharing state, model metadata fields, bidirectional requests, and new command errors. Phase 4 adds browser stream identities, subscription snapshot/replay results, `session.resync_required`, and local pairing command contracts. Phase 5 adds the optional `DaemonInfo.browser` binding metadata reported by `/steermate status` and the `daemon_stop_failed` lifecycle error code. Phase 5 also adds optional per-session context-window usage and the `session.context_usage_changed` event. Phase 6 adds optional `DaemonInfo.packageVersion` for release diagnostics. These are additive within major version 1. Older minor clients may connect to a `1.6` server, while a `1.6` client rejects a server that only supports an older minor.
 
 ## Wire format
 
@@ -312,6 +312,7 @@ interface DaemonInfo {
   pid: number;
   startedAt: number;
   protocolVersion: ProtocolVersion;
+  packageVersion?: string;
   idleShutdownTimeoutMs?: number;
   browser?: BrowserBinding;
 }
@@ -323,7 +324,7 @@ interface BrowserBinding {
 }
 ```
 
-`browser` is present only when the daemon has a listening browser server. `host` and `port` are the actual bound address, so a daemon started with a stale or partial environment is visible to clients before any registration happens. `publicOrigin` mirrors the configured `STEERMATE_PUBLIC_ORIGIN`, which may differ from the bind address when a reverse proxy fronts the daemon.
+`packageVersion` reports the npm package version of the running daemon and is independent of `protocolVersion`. It is optional so that older daemons remain readable by newer clients within the same protocol major. The daemon includes the field only for clients that negotiated protocol minor `6` or newer; older clients receive the previous strict shape and continue to parse it. New clients accept the field when present. `browser` is present only when the daemon has a listening browser server. `host` and `port` are the actual bound address, so a daemon started with a stale or partial environment is visible to clients before any registration happens. `publicOrigin` mirrors the configured `STEERMATE_PUBLIC_ORIGIN`, which may differ from the bind address when a reverse proxy fronts the daemon.
 
 `daemon.info` is available immediately after handshake and before registration. Clients use it to report daemon identity and lifecycle state.
 

@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,8 +30,23 @@ const MIME_TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
-export function defaultWebRoot(): string {
-  return fileURLToPath(new URL("../../../web/dist/", import.meta.url));
+export function defaultWebRoot(moduleUrl: string = import.meta.url): string {
+  const candidates = [
+    // Release bundle: <package>/dist/daemon.js -> <package>/dist/web/
+    new URL("./web/", moduleUrl),
+    // Development build: packages/daemon/dist/browser/static.js -> packages/web/dist/
+    new URL("../../../web/dist/", moduleUrl),
+  ];
+
+  for (const candidate of candidates) {
+    const path = fileURLToPath(candidate);
+
+    if (existsSync(path)) {
+      return path;
+    }
+  }
+
+  return fileURLToPath(candidates[0]!);
 }
 
 export async function resolveStaticFile(

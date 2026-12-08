@@ -86,7 +86,7 @@ export function resolveNodeExecutable(options: NodeExecutableOptions = {}): stri
 
   throw new ProtocolError(
     "daemon_start_failed",
-    "Unable to locate a Node.js executable for the Steermate daemon",
+    "Unable to locate a Node.js 22.19+ executable for the Steermate daemon. Install Node.js or set STEERMATE_NODE_EXECUTABLE to its absolute path.",
   );
 }
 

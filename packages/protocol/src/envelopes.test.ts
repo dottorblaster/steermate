@@ -209,6 +209,7 @@ describe("protocol envelopes", () => {
           pid: 123,
           startedAt: 1_700_000_000_000,
           protocolVersion: PROTOCOL_VERSION,
+          packageVersion: "0.1.0",
           idleShutdownTimeoutMs: 60_000,
           browser: {
             host: "127.0.0.1",
@@ -221,6 +222,7 @@ describe("protocol envelopes", () => {
       daemon: {
         instanceId: "daemon-1",
         pid: 123,
+        packageVersion: "0.1.0",
         browser: {
           host: "127.0.0.1",
           port: 7420,

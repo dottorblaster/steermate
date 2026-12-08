@@ -125,13 +125,23 @@ Runtime files follow XDG conventions. XDG_RUNTIME_DIR is preferred when set and 
 
 ## Packaging
 
-The eventual npm package contains the extension bundle, the daemon bundle, and compiled web assets. Host-provided Pi packages stay in `peerDependencies` with `"*"` ranges. Internal workspace packages are bundled or converted into resolvable runtime dependencies, and no `workspace:` specifier may leak into the published tarball.
+The distributable is one npm package named `steermate`. It contains a prebuilt extension bundle, daemon bundle, pairing CLI, and compiled web assets. Development still uses four internal workspaces; `pnpm pack:release` assembles the single package in `release/steermate` and writes `release/steermate-<version>.tgz`.
 
-Installation must not enable sharing, start the daemon, or expose a listener.
+- Internal `@steermate/*` imports are bundled from source by esbuild. No internal workspace package is a published runtime dependency.
+- `zod` and `ws` stay external runtime dependencies. React and web-only dependencies are bundled into the Vite output.
+- `@earendil-works/pi-coding-agent` stays a host-provided peer dependency with a `"*"` range. The extension imports only types from Pi, so no second Pi runtime is embedded.
+- The generated manifest declares `pi.extensions` as `./dist/extension.js`, `pi-package` keywords, `bin` entries for the daemon and pairing CLI, and no install or lifecycle scripts.
+- The release pipeline builds web assets into the staging directory, so assembling a package does not overwrite a running dogfooding installation's `packages/web/dist`.
+- The tarball excludes source, tests, fixtures, source maps, logs, caches, environment files, and Git metadata.
+- Installation must not enable sharing, start the daemon, or expose a listener.
+
+Phase 6 verified the assembled tarball by installing it into an isolated npm prefix, running the daemon from an unrelated working directory, serving the installed web UI, pairing through the packaged CLI, discovering a mock shared session through the installed extension bundle, routing a prompt, and revoking sharing. A real Pi 1.8.0 packaged smoke test runs two isolated RPC processes against one packaged daemon, discovers both sessions, reads a real snapshot, and verifies clean shutdown and package removal. A separate upgrade test covers compatible old daemons, explicit daemon replacement, browser auth invalidation, mixed extension versions, and an incompatible protocol error.
+
+Package and protocol versions are independent. `daemon.info` reports the running daemon's package version as an optional additive field, but only to clients that negotiated protocol minor `6` or newer. This keeps the previous strict response schema valid for a client running an older minor. `/steermate status` shows the extension and daemon package versions alongside the negotiated protocol version. A version difference within a compatible protocol is informational; it is not an automatic restart trigger.
 
 ## Verified upstream compatibility
 
-Verified against the installed Pi package and documentation on 2026-12-06:
+Verified against the installed Pi package and documentation on 2026-12-06, with packaging re-verified against Pi 1.8.0 on 2026-12-07:
 
 - Pi version: `@earendil-works/pi-coding-agent` 1.8.0 (current npm `latest`).
 - Pi runtime requirement: Node.js `>=22.19.0`.
@@ -152,7 +162,7 @@ Verified against the installed Pi package and documentation on 2026-12-06:
 
 ## Phase 1 transport decisions
 
-- Protocol `1.5` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
+- Protocol `1.6` uses a `{ major, minor }` version. The server accepts the same major when the client minor is less than or equal to the server minor; newer minors and different majors are rejected.
 - Envelopes are JSON with explicit `type` discriminants: `handshake`, `handshake_response`, `request`, `response`, `event`, and `protocol_error`.
 - IPC framing is NDJSON over a Unix domain socket. Defaults are 4 MiB per frame, 8 MiB buffered input, and an 8 MiB outbound queue.
 - Request IDs are UUIDs. Requests may be concurrent and responses are correlated regardless of order.
@@ -297,4 +307,9 @@ Run the daemon directly with `node <daemon-entry>` when debugging or when automa
 - Browser transport, pairing/authentication, per-session authorization, event replay, snapshot synchronization, and the interactive React web UI are implemented.
 - Remote prompt/steer/follow-up/abort behavior is mock- and socket-integration-tested. Real live-model delivery was not exercised because CI and the smoke environment do not require model credentials.
 - Browser authentication uses HttpOnly SameSite cookies and server-side opaque sessions. Long-lived credentials are not stored in local storage.
-- The npm name `steermate` returned 404 from the registry on 2026-12-06, so it appeared unclaimed. Availability must be rechecked immediately before release.
+- The npm name `steermate` returned 404 from the registry on 2026-12-07, so it appeared unclaimed. Availability must be rechecked immediately before release.
+- Package version `0.1.0` is set in the private root manifest and copied into the generated release manifest. Internal workspace package versions are not the published version.
+- Installed path resolution uses the running module URL, never `process.cwd()`: the daemon entry resolves next to the extension bundle or the development daemon build, and the web root resolves to `dist/web` next to the bundled daemon or `packages/web/dist` in development.
+- The package version is read from `../package.json` relative to the running module. Development builds and the release bundle both satisfy that layout.
+- A release-ready tarball can be produced without pnpm, TypeScript, or Vite at runtime. Building it still requires the development toolchain.
+- A local-path Pi install does not install package dependencies; the packaged smoke test stages the tarball through npm first. Published and managed npm installs supply `zod` and `ws` automatically.

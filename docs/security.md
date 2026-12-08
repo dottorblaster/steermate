@@ -172,6 +172,18 @@ Documentation must make clear that binding to a non-loopback address without an 
 - Do not create Pi sessions or manage agent lifecycles.
 - If Pi is waiting on a local interactive prompt, show that state. Remote resolution is unsupported unless Pi exposes a documented public API.
 
+## Packaging and release security
+
+- The published artifact is assembled by `scripts/package-release.mjs` into `release/steermate` and validated before `npm pack`.
+- The tarball contains only `package.json`, `README.md`, `LICENSE`, `CHANGELOG.md`, and compiled `dist/` files. Source, tests, fixtures, source maps, logs, caches, environment files, and Git metadata are rejected.
+- The generated manifest has no install, prepare, or postinstall scripts. Installing the package starts no daemon, enables no sharing, and opens no listener.
+- Internal workspace imports are bundled. No `workspace:` specifier, unresolved `@steermate/*` import, absolute development path, or development-only external import is allowed in the artifact.
+- `zod` and `ws` are the only external runtime dependencies. `@earendil-works/pi-coding-agent` remains a host-provided peer dependency and is not bundled.
+- The assembler scans bundled JavaScript and the tarball manifest for workspace references and development paths. The installed-package smoke test runs the daemon from an unrelated working directory with isolated `HOME`, XDG directories, runtime directory, and an ephemeral port.
+- The installed web root resolves relative to the bundled daemon, not the current working directory. `STEERMATE_WEB_ROOT` is an explicit override and must be absolute.
+- Package and protocol versions are reported separately. A daemon restart invalidates in-memory browser sessions and replay buffers. Incompatible protocol versions are rejected with `unsupported_protocol_version`; the extension enters an `incompatible` state instead of a restart loop.
+- Package removal is documented and tested to preserve unrelated Pi settings and agent files. Pi does not terminate a detached daemon, so shutdown is an explicit verified step.
+
 ## Operations
 
 - Runtime state lives in an XDG-compatible per-user runtime directory, separate from persistent configuration.
@@ -184,8 +196,11 @@ Documentation must make clear that binding to a non-loopback address without an 
 
 - Peer credential checks and socket ownership verification remain unimplemented; local socket access relies on filesystem permissions.
 - Browser event replay is bounded and ephemeral. There is no persistence across daemon restart.
-- Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement remains outstanding without provider credentials.
+- Real live-model verification of remote prompts, steering, follow-up delivery, and cancellation settlement remains outstanding without provider credentials. Transport and real-Pi command registration are verified, but model-level delivery is not claimed.
 - Browser pairing, authorization, reconnect, replay-gap, and revocation flows are covered through the React application by the Playwright suite.
 - Markdown rendering uses a raw-HTML-disabled renderer; future rich content must preserve that boundary.
 - OS-specific runtime directory fallbacks beyond Linux/macOS remain limited.
 - Rate limiting for Unix socket IPC clients remains separate from browser request limits.
+- Decline-of-service from a local same-user process remains possible because the Unix socket relies on filesystem permissions and no per-peer IPC rate limit exists.
+- The npm package has not been published. Publication, provenance, protected credentials, and registry-side supply-chain controls remain an explicitly authorized release action.
+- The tarball was audited with `npm pack` metadata and content checks, not a third-party registry malware scanner. Re-run a dependency audit at publication time.

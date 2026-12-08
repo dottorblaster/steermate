@@ -1,0 +1,59 @@
+name: Release package
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_no_publish:
+        description: "Type 'build-only' to confirm this workflow does not publish to npm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and validate package
+    if: inputs.confirm_no_publish == 'build-only'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm pack:release
+      - run: pnpm test:package
+      - run: pnpm test:package:pi
+        env:
+          PI_BIN: ${{ github.workspace }}/node_modules/.bin/pi
+      - run: pnpm test:package:upgrade
+
+      - name: Write checksums
+        run: |
+          sha256sum release/steermate-*.tgz > release/steermate.sha256
+          cat release/steermate.sha256
+
+      - name: Publication dry run
+        run: |
+          cd release/steermate
+          npm publish --dry-run --ignore-scripts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steermate-release
+          path: |
+            release/steermate-*.tgz
+            release/steermate.sha256
+            release/release-report.json
+            release/release-manifest.json
+          if-no-files-found: error
+          retention-days: 30

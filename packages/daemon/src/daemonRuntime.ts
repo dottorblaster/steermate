@@ -12,6 +12,7 @@ import {
   type DaemonInfo,
   type DaemonInstanceId,
   type EventEnvelope,
+  type ProtocolVersion,
   type SessionIdentity,
 } from "@steermate/protocol";
 
@@ -21,6 +22,7 @@ import { IpcServer } from "./ipc/server.js";
 import { Logger } from "./logger.js";
 import { SessionRegistry, type RegisteredSession } from "./registry.js";
 import { acquireDaemonLock, type DaemonLock } from "./runtime/lock.js";
+import { readPackageVersion } from "./runtime/packageInfo.js";
 import { ensureRuntimeDirectory, resolveRuntimePaths, type RuntimePaths } from "./runtime/paths.js";
 import { probeDaemonSocket, removeStaleSocket } from "./runtime/socket.js";
 
@@ -32,6 +34,7 @@ export interface DaemonStatus {
   pid: number;
   startedAt: number;
   protocolVersion: typeof PROTOCOL_VERSION;
+  packageVersion?: string;
   sessionCount: number;
   connectionCount: number;
   idleShutdownTimeoutMs?: number;
@@ -100,6 +103,7 @@ export class SteermateDaemon {
       pid: process.pid,
       startedAt: this.startedAt,
       protocolVersion: PROTOCOL_VERSION,
+      packageVersion: readPackageVersion(import.meta.url),
       sessionCount: this.registry.size,
       connectionCount: this.server?.connectionCount ?? 0,
       idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
@@ -278,7 +282,8 @@ export class SteermateDaemon {
       socketPath: paths.socketPath,
       handshakeTimeoutMs: this.config.startupTimeoutMs,
       closeTimeoutMs: this.config.shutdownTimeoutMs,
-      onRequest: (command, context) => this.handleCommand(context.connectionId, command),
+      onRequest: (command, context) =>
+        this.handleCommand(context.connectionId, command, context.protocolVersion),
       onEvent: (event, connectionId) => {
         const record = this.registry.find(event.instanceId);
 
@@ -421,6 +426,7 @@ export class SteermateDaemon {
     this.logger.info("daemon.started", {
       pid: process.pid,
       instanceId: this.instanceId,
+      packageVersion: readPackageVersion(import.meta.url) ?? null,
       socketPath: paths.socketPath,
       runtimeSource: paths.source,
       heartbeatIntervalMs: this.config.heartbeatIntervalMs,
@@ -513,10 +519,14 @@ export class SteermateDaemon {
     this.logger.info("daemon.stopped", { reason, pid: process.pid });
   }
 
-  private async handleCommand(connectionId: ConnectionId, command: Command): Promise<unknown> {
+  private async handleCommand(
+    connectionId: ConnectionId,
+    command: Command,
+    peerVersion?: ProtocolVersion,
+  ): Promise<unknown> {
     switch (command.type) {
       case "daemon.info": {
-        return { daemon: this.daemonInfo() };
+        return { daemon: this.daemonInfo(peerVersion) };
       }
 
       case "extension.register": {
@@ -688,14 +698,17 @@ export class SteermateDaemon {
     }));
   }
 
-  private daemonInfo(): DaemonInfo {
+  private daemonInfo(peerVersion?: ProtocolVersion): DaemonInfo {
     const browser = this.browserBinding();
+    const packageVersion = readPackageVersion(import.meta.url);
+    const includePackageVersion = peerVersion === undefined || peerVersion.minor >= 6;
 
     return DaemonInfoSchema.parse({
       instanceId: this.instanceId,
       pid: process.pid,
       startedAt: this.startedAt,
       protocolVersion: PROTOCOL_VERSION,
+      ...(includePackageVersion && packageVersion ? { packageVersion } : {}),
       idleShutdownTimeoutMs: this.config.idleShutdownTimeoutMs,
       ...(browser ? { browser } : {}),
     });

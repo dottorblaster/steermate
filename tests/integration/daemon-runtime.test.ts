@@ -10,11 +10,13 @@ import {
   type DaemonConfigOverrides,
 } from "@steermate/daemon";
 import { IpcClient } from "@steermate/extension";
-import { SessionIdSchema, type SessionInfo } from "@steermate/protocol";
+import { DaemonInfoSchema, SessionIdSchema, type SessionInfo } from "@steermate/protocol";
 
 import {
+  RawClient,
   createTempSocket,
   identityOf,
+  makeHandshake,
   makeSession,
   runCleanups,
   waitFor,
@@ -350,6 +352,44 @@ describe("daemon runtime", () => {
         payload: { target: identityOf(session) },
       }),
     ).rejects.toMatchObject({ code: "sharing_disabled" });
+  });
+
+  it("only sends packageVersion to clients that negotiated a new enough protocol", async () => {
+    const { daemon } = await startDaemon();
+    const paths = daemon.paths;
+
+    if (!paths) {
+      throw new Error("Expected daemon paths");
+    }
+
+    async function daemonInfoFor(version: { major: number; minor: number }) {
+      const client = await RawClient.connect(paths!.socketPath);
+      cleanups.push(() => client.close());
+      client.send(makeHandshake({ version }));
+      expect(await client.nextMessage()).toMatchObject({ type: "handshake_response" });
+      client.send({
+        type: "request",
+        requestId: `daemon-info-${version.minor}`,
+        timestamp: Date.now(),
+        command: { type: "daemon.info", payload: {} },
+      });
+      const response = (await client.nextMessage()) as {
+        ok: boolean;
+        result: { daemon: Record<string, unknown> };
+      };
+      expect(response.ok).toBe(true);
+      return response.result.daemon;
+    }
+
+    const oldSchema = DaemonInfoSchema.omit({ packageVersion: true });
+    const oldInfo = await daemonInfoFor({ major: 1, minor: 5 });
+    expect(oldInfo).not.toHaveProperty("packageVersion");
+    expect(oldInfo.protocolVersion).toEqual({ major: 1, minor: 6 });
+    expect(() => oldSchema.parse(oldInfo)).not.toThrow();
+
+    const newInfo = await daemonInfoFor({ major: 1, minor: 6 });
+    expect(newInfo.packageVersion).toBe("0.0.0");
+    expect(() => oldSchema.parse(newInfo)).toThrow();
   });
 
   it("rejects commands that are not available over extension IPC", async () => {

@@ -14,6 +14,7 @@ import {
   type BrowserCapability,
 } from "@steermate/protocol";
 
+import { readPackageVersion } from "../runtime/packageInfo.js";
 import { resolveRuntimePaths } from "../runtime/paths.js";
 
 export interface PairingClientOptions {
@@ -37,6 +38,7 @@ export async function requestPairingCode(
     socketPath: options.socketPath,
   });
   const timeoutMs = options.timeoutMs ?? 5_000;
+  const packageVersion = readPackageVersion(import.meta.url);
   const socket = await connect(paths.socketPath, timeoutMs);
   const reader = new MessageReader(socket);
 
@@ -50,7 +52,10 @@ export async function requestPairingCode(
         protocol: PROTOCOL_NAME,
         version: PROTOCOL_VERSION,
         role: "extension",
-        client: { name: "steermate-pairing-cli", version: "0.0.0" },
+        client: {
+          name: "steermate-pairing-cli",
+          ...(packageVersion ? { version: packageVersion } : {}),
+        },
       }),
     );
     const handshake = HandshakeResponseSchema.parse(
