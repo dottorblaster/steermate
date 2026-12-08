@@ -9,6 +9,7 @@ release/steermate/
 ├── package.json
 ├── README.md
 ├── LICENSE
+├── NOTICE
 ├── CHANGELOG.md
 └── dist/
     ├── extension.js     # Pi extension entry point
@@ -35,7 +36,7 @@ The script in `scripts/package-release.mjs`:
 2. Builds the web application with Vite into `release/steermate/dist/web` using an explicit output directory.
 3. Bundles the extension, daemon, and pairing CLI with esbuild directly from TypeScript source.
 4. Resolves internal `@steermate/*` imports through explicit source aliases.
-5. Copies `README.md`, `LICENSE`, and `CHANGELOG.md`.
+5. Copies `README.md`, `LICENSE`, `NOTICE`, and `CHANGELOG.md`.
 6. Generates the distributable `package.json`.
 7. Writes file hashes and bundle metadata to `release/release-manifest.json`.
 8. Runs `npm pack` in the staging directory.
@@ -55,7 +56,7 @@ The generated manifest has this shape:
   "name": "steermate",
   "version": "0.1.0",
   "description": "Self-hosted remote companion for Pi coding agent sessions",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": { "node": ">=22.19.0" },
   "keywords": ["pi-package", "pi-extension", "remote-steering", "steermate"],
@@ -64,7 +65,7 @@ The generated manifest has this shape:
     "steermate-daemon": "dist/daemon.js",
     "steermate-pair": "dist/pair.js"
   },
-  "files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["dist", "README.md", "LICENSE", "NOTICE", "CHANGELOG.md"],
   "dependencies": { "ws": "^8.23.1", "zod": "^4.6.7" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
 }

@@ -41,7 +41,7 @@ async function main() {
     name: PACKAGE_NAME,
     version,
     description: "Self-hosted remote companion for Pi coding agent sessions",
-    license: "MIT",
+    license: "Apache-2.0",
     type: "module",
     engines: {
       node: ">=22.19.0",
@@ -54,7 +54,7 @@ async function main() {
       "steermate-daemon": "dist/daemon.js",
       "steermate-pair": "dist/pair.js",
     },
-    files: ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+    files: ["dist", "README.md", "LICENSE", "NOTICE", "CHANGELOG.md"],
     dependencies: {
       ws: wsVersion,
       zod: zodVersion,
@@ -259,7 +259,7 @@ async function stripSourcePathComments(path) {
 }
 
 async function copyDocuments() {
-  for (const name of ["README.md", "LICENSE", "CHANGELOG.md"]) {
+  for (const name of ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md"]) {
     await copyFile(sourcePath(name), stagePath(name));
   }
 }
@@ -270,6 +270,7 @@ function validateTarball(manifest, files, contents) {
     "package.json",
     "README.md",
     "LICENSE",
+    "NOTICE",
     "CHANGELOG.md",
     "dist/extension.js",
     "dist/daemon.js",

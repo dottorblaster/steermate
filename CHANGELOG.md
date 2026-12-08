@@ -24,6 +24,7 @@ Initial public release.
 
 ### Packaging
 
+- Steermate is licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`.
 - Distribution is one npm package: `pi install npm:steermate`.
 - The package is runtime-only: no pnpm, TypeScript, Vite, container, system service, or root access is required.
 - Internal workspace packages are bundled; `zod` and `ws` remain external runtime dependencies, and `@earendil-works/pi-coding-agent` stays a host-provided peer dependency.
