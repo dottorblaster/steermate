@@ -29,6 +29,9 @@ import {
 
 export type SessionsStatus = "idle" | "loading" | "ready" | "error";
 
+const SUBSCRIBE_TIMEOUT_MS = 30_000;
+const MAX_SUBSCRIBE_TIMEOUT_RECOVERIES = 1;
+
 interface StoredSubscription {
   id: string;
   sessionKey: string;
@@ -84,6 +87,7 @@ export function useSessionWorkspace({
   const subscriptionRef = useRef<StoredSubscription | undefined>(undefined);
   const forceFreshRef = useRef(false);
   const requestTokenRef = useRef(0);
+  const timeoutRecoveryRef = useRef<{ key?: string; count: number }>({ count: 0 });
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refreshRequestRef = useRef(0);
   const onAuthRequiredRef = useRef(onAuthRequired);
@@ -341,6 +345,11 @@ export function useSessionWorkspace({
     }
 
     const key = `${selected.instanceId}:${selected.generation}`;
+
+    if (timeoutRecoveryRef.current.key !== key) {
+      timeoutRecoveryRef.current = { key, count: 0 };
+    }
+
     const existing = subscriptionRef.current;
     const forceFresh = forceFreshRef.current;
     forceFreshRef.current = false;
@@ -373,10 +382,13 @@ export function useSessionWorkspace({
     const target = sessionTarget(selected);
 
     const freshSubscribe = async (): Promise<SessionSubscribeResult> =>
-      manager.request({
-        type: "session.subscribe",
-        payload: { target },
-      } as const);
+      manager.request(
+        {
+          type: "session.subscribe",
+          payload: { target },
+        } as const,
+        { timeoutMs: SUBSCRIBE_TIMEOUT_MS },
+      );
 
     const discardSubscription = (subscriptionId: string) => {
       void manager
@@ -394,14 +406,17 @@ export function useSessionWorkspace({
 
         if (restore && restore.sessionKey === key && !forceFresh) {
           try {
-            result = await manager.request({
-              type: "session.subscribe",
-              payload: {
-                target,
-                afterSequence: restore.cursor,
-                stream: restore.stream,
-              },
-            } as const);
+            result = await manager.request(
+              {
+                type: "session.subscribe",
+                payload: {
+                  target,
+                  afterSequence: restore.cursor,
+                  stream: restore.stream,
+                },
+              } as const,
+              { timeoutMs: SUBSCRIBE_TIMEOUT_MS },
+            );
           } catch (error) {
             if (
               error instanceof SteermateError &&
@@ -461,6 +476,7 @@ export function useSessionWorkspace({
             return;
           }
 
+          timeoutRecoveryRef.current = { key, count: 0 };
           replaceConversation(next);
           subscriptionRef.current = {
             id: result.subscriptionId,
@@ -486,6 +502,7 @@ export function useSessionWorkspace({
           throw error;
         }
 
+        timeoutRecoveryRef.current = { key, count: 0 };
         replaceConversation(loadSnapshot(result.snapshot, result.stream));
         subscriptionRef.current = {
           id: result.subscriptionId,
@@ -501,6 +518,26 @@ export function useSessionWorkspace({
         if (error instanceof SteermateError && error.code === "not_authenticated") {
           onAuthRequiredRef.current();
           return;
+        }
+
+        if (error instanceof SteermateError && error.code === "request_timeout") {
+          const recovery = timeoutRecoveryRef.current;
+
+          if (recovery.key !== key) {
+            recovery.key = key;
+            recovery.count = 0;
+          }
+
+          if (recovery.count < MAX_SUBSCRIBE_TIMEOUT_RECOVERIES) {
+            recovery.count += 1;
+            replaceConversation({
+              ...conversationRef.current,
+              status: "recovering",
+              error: "The session took too long to load. Reconnecting…",
+            });
+            manager.reconnect();
+            return;
+          }
         }
 
         replaceConversation(failConversation(conversationRef.current, readableError(error)));

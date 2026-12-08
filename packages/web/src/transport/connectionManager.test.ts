@@ -119,6 +119,54 @@ describe("browser connection manager", () => {
     expect(states).toContain("reconnecting");
   });
 
+  it("replaces the active socket when reconnect is requested", async () => {
+    const sockets: FakeSocket[] = [];
+    const manager = new SteermateConnection({
+      checkAuth: async () => ({ authenticated: true }),
+      createClient: (options) =>
+        new BrowserClient({
+          ...options,
+          webSocketFactory: () => {
+            const socket = new FakeSocket();
+            sockets.push(socket);
+            return socket;
+          },
+          createRequestId: () => "request-1",
+        }),
+      onState: () => undefined,
+      onConnected: () => undefined,
+      onEvent: () => undefined,
+      onResync: () => undefined,
+      onNotice: () => undefined,
+      onAuthRequired: () => undefined,
+      initialDelayMs: 100,
+      maxDelayMs: 100,
+      jitterRatio: 0,
+    });
+
+    manager.start();
+    await flush();
+    sockets[0]?.open();
+    sockets[0]?.handshake();
+    await flush();
+    expect(manager.state).toBe("connected");
+
+    manager.reconnect();
+    await flush();
+    expect(manager.state).toBe("reconnecting");
+    expect(sockets[0]?.readyState).toBe(3);
+
+    vi.advanceTimersByTime(100);
+    await flush();
+    expect(sockets).toHaveLength(2);
+    sockets[1]?.open();
+    sockets[1]?.handshake();
+    await flush();
+    expect(manager.state).toBe("connected");
+
+    manager.stop();
+  });
+
   it("stops retrying when authentication is required", async () => {
     const states: ConnectionState[] = [];
     let authRequired = 0;

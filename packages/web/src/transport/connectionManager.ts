@@ -109,6 +109,25 @@ export class SteermateConnection {
     this.setState("stopped");
   }
 
+  reconnect(): void {
+    if (this.stopped) {
+      return;
+    }
+
+    const client = this.client;
+    this.client = undefined;
+    this.clearReconnectTimer();
+    this.attempts = 0;
+
+    if (client) {
+      // The close handler schedules a fresh connection attempt.
+      client.close();
+      return;
+    }
+
+    void this.attempt();
+  }
+
   async request<TCommand extends BrowserCommand>(
     command: TCommand,
     options?: { timeoutMs?: number },
