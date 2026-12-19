@@ -57,6 +57,12 @@ The generated manifest has this shape:
   "version": "0.1.0",
   "description": "Self-hosted remote companion for Pi coding agent sessions",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dottorblaster/steermate.git"
+  },
+  "homepage": "https://github.com/dottorblaster/steermate#readme",
+  "bugs": { "url": "https://github.com/dottorblaster/steermate/issues" },
   "type": "module",
   "engines": { "node": ">=22.19.0" },
   "keywords": ["pi-package", "pi-extension", "remote-steering", "steermate"],
@@ -75,7 +81,7 @@ The generated manifest has this shape:
 - `pi-package` makes the package eligible for Pi gallery discovery.
 - `files` excludes source, tests, fixtures, build caches, source maps, logs, and environment files.
 - There are no install, prepare, or postinstall scripts.
-- The package has no `repository`, `homepage`, or `bugs` field because this checkout has no configured Git remote. These fields must be added when the real repository URL exists rather than invented.
+- The package metadata points to the canonical GitHub repository (`dottorblaster/steermate`) for `repository`, `homepage`, and `bugs`.
 
 The npm name `steermate` returned HTTP 404 from the public registry on 2026-12-07. Recheck immediately before an authorized publication.
 

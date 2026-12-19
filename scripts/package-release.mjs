@@ -42,6 +42,14 @@ async function main() {
     version,
     description: "Self-hosted remote companion for Pi coding agent sessions",
     license: "Apache-2.0",
+    repository: {
+      type: "git",
+      url: "git+https://github.com/dottorblaster/steermate.git",
+    },
+    homepage: "https://github.com/dottorblaster/steermate#readme",
+    bugs: {
+      url: "https://github.com/dottorblaster/steermate/issues",
+    },
     type: "module",
     engines: {
       node: ">=22.19.0",
