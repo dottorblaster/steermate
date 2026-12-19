@@ -1,5 +1,5 @@
 import { rm, stat } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -157,7 +157,24 @@ describe("daemon runtime", () => {
 
   it("rejects a daemon start while another daemon is shutting down", async () => {
     const { daemon, directory } = await startDaemon();
+    const paths = daemon.paths;
+
+    if (!paths) {
+      throw new Error("Expected daemon paths");
+    }
+
+    const holder = createConnection({ path: paths.socketPath, allowHalfOpen: true });
+    holder.on("error", () => undefined);
+    cleanups.push(() => {
+      holder.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      holder.once("connect", () => resolve());
+      holder.once("error", reject);
+    });
+
     const stopping = daemon.stop("restart");
+    expect(daemon.status.state).toBe("stopping");
 
     const contender = new SteermateDaemon({
       config: daemonConfig(directory),
@@ -165,6 +182,7 @@ describe("daemon runtime", () => {
     });
     await expect(contender.start()).rejects.toMatchObject({ code: "daemon_already_running" });
 
+    holder.destroy();
     await stopping;
 
     const replacement = new SteermateDaemon({
