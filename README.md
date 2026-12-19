@@ -10,7 +10,7 @@ Steermate is not a coding agent, IDE, terminal emulator, orchestration platform,
 
 Phases 0–5 are complete: shared protocol and IPC, the per-user daemon, native Pi integration, the authenticated browser transport, and the responsive React application. Phase 6 production packaging is implemented and verified against Pi 1.8.0.
 
-The npm package is **release-ready but not published**. The commands below distinguish the intended published installation from the local tarball installation that works today. No package has been uploaded to the npm registry.
+The npm package is [published as `steermate`](https://www.npmjs.com/package/steermate), starting with version `0.1.0`. Future releases use an explicitly requested, protected CI publication workflow.
 
 ## Features
 
@@ -26,13 +26,13 @@ The npm package is **release-ready but not published**. The commands below disti
 
 ## Installation
 
-After the release is published:
+Install the published package:
 
 ```bash
 pi install npm:steermate
 ```
 
-Until then, build and install the local artifact:
+Alternatively, build and install a local artifact:
 
 ```bash
 pnpm install
@@ -196,7 +196,7 @@ The daemon does not trust `X-Forwarded-*` headers. HTTPS termination must be dec
 - Peer credential verification beyond Unix filesystem permissions is not implemented.
 - Automatic daemon replacement across incompatible upgrades is intentionally not performed. `/steermate restart` is explicit and affects all connected Pi sessions.
 - The web application is not an installable PWA and does not cache conversations offline.
-- Real Pi package installation is verified with a staged npm install. Publishing to the public registry remains an explicitly authorized release step.
+- Real Pi package installation is verified with a staged npm install. Future registry releases require explicit authorization through the protected manual release workflow.
 
 ## Development
 

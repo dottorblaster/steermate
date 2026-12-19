@@ -2,6 +2,14 @@
 
 Steermate follows [Semantic Versioning](https://semver.org/). The npm package version is independent of the Steermate IPC/browser protocol version.
 
+## [Unreleased]
+
+### Changed
+
+- Added opt-in CI publication through npm trusted publishing and the protected `npm-publish` environment, with exact-version confirmation and validated-artifact checksum verification. Manual release builds still default to build-only.
+- Updated installation and release documentation for the published npm package.
+- Updated both GitHub workflows to the latest stable action releases, pinned to immutable commit SHAs, and explicitly disabled package-manager caching in the OIDC publish job.
+
 ## [0.1.0] - 2026-12-07
 
 Initial public release.

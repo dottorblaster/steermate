@@ -183,6 +183,7 @@ Documentation must make clear that binding to a non-loopback address without an 
 - The installed web root resolves relative to the bundled daemon, not the current working directory. `STEERMATE_WEB_ROOT` is an explicit override and must be absolute.
 - Package and protocol versions are reported separately. A daemon restart invalidates in-memory browser sessions and replay buffers. Incompatible protocol versions are rejected with `unsupported_protocol_version`; the extension enters an `incompatible` state instead of a restart loop.
 - Package removal is documented and tested to preserve unrelated Pi settings and agent files. Pi does not terminate a detached daemon, so shutdown is an explicit verified step.
+- The manual release workflow defaults to build-only. Publication requires selecting `publish`, confirming the exact unpublished version, running from the canonical repository's `main` branch, and passing the `npm-publish` environment's external protection rules. Only the publish job has `id-token: write`; it uses npm trusted publishing without long-lived registry secrets and verifies the downloaded artifact checksum before publishing.
 
 ## Operations
 
@@ -202,5 +203,5 @@ Documentation must make clear that binding to a non-loopback address without an 
 - OS-specific runtime directory fallbacks beyond Linux/macOS remain limited.
 - Rate limiting for Unix socket IPC clients remains separate from browser request limits.
 - Decline-of-service from a local same-user process remains possible because the Unix socket relies on filesystem permissions and no per-peer IPC rate limit exists.
-- The npm package has not been published. Publication, provenance, protected credentials, and registry-side supply-chain controls remain an explicitly authorized release action.
+- The npm package is published as `steermate@0.1.0`. The new CI trusted-publishing path must be verified by an explicitly authorized future release; GitHub environment protection and npm trust/access settings are configured outside the repository.
 - The tarball was audited with `npm pack` metadata and content checks, not a third-party registry malware scanner. Re-run a dependency audit at publication time.

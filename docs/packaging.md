@@ -83,7 +83,7 @@ The generated manifest has this shape:
 - There are no install, prepare, or postinstall scripts.
 - The package metadata points to the canonical GitHub repository (`dottorblaster/steermate`) for `repository`, `homepage`, and `bugs`.
 
-The npm name `steermate` returned HTTP 404 from the public registry on 2026-12-07. Recheck immediately before an authorized publication.
+The npm package `steermate` is published, starting with version `0.1.0`. Every subsequent release must use a new package version; npm versions cannot be overwritten.
 
 ## Dependency strategy
 
@@ -133,22 +133,34 @@ Local-path Pi installs do not install package dependencies. The installed-packag
 
 The CI workflow runs the normal checks and Playwright suite, then assembles the production package, validates the tarball, runs the installed-package smoke test, and runs the real Pi packaged smoke test using the workspace Pi binary. The upgrade smoke test also runs in CI.
 
-The release workflow is manual (`workflow_dispatch`). It performs the same build and validation, writes a SHA-256 checksum, and uploads the tarball as a workflow artifact. It does **not** publish to npm, create a GitHub release, or use registry credentials.
+The release workflow (`.github/workflows/release.yml`) is manual (`workflow_dispatch`) and defaults to `build-only`. It runs `pnpm check`, Playwright, package assembly, and all three installed-package smoke tests, writes a SHA-256 checksum, and uploads the artifact. Build-only runs never publish to npm and can build already published versions. The workflow does not create GitHub releases.
 
 ## Publishing when explicitly authorized
 
-Publication is deliberately not automated in Phase 6. After approval, from a clean checkout of the intended release commit:
+The `publish` mode adds a publication dry run against the tarball and a separate job using the protected GitHub environment `npm-publish`. Only the canonical repository's `main` branch can publish. The build job checks that the requested version exactly matches the root `package.json` and is not already on npm; a registry error fails the request rather than being treated as availability. The dry run is limited to publish mode because npm rejects even dry-run publication of an existing version.
 
-```bash
-pnpm install --frozen-lockfile
-pnpm check
-pnpm pack:release
-pnpm test:package:all
-sha256sum release/steermate-<version>.tgz
-npm publish release/steermate-<version>.tgz --access public --provenance
-```
+Configure the npm trusted publisher outside the repository with these exact values:
 
-Use an npm automation token or trusted publishing configured outside the repository. Do not add tokens to the repository. Verify the published tarball and `pi install npm:steermate@<version>` in an isolated environment before announcing the release.
+| Field                | Value           |
+| -------------------- | --------------- |
+| Organization or user | `dottorblaster` |
+| Repository           | `steermate`     |
+| Workflow filename    | `release.yml`   |
+| Environment name     | `npm-publish`   |
+
+Allow direct `npm publish` if the npm settings offer an allowed-actions selector. Configure environment reviewers and deployment restrictions in GitHub where available. Create the trusted publisher shortly before its first use; npm currently requires a new configuration's first successful publication within two days.
+
+To request a release:
+
+1. Update the root `package.json` to a new semantic version and update `CHANGELOG.md`. Version `0.1.0` is already published; it cannot be reused.
+2. Commit the intended release changes to `main` through the normal review process.
+3. In GitHub Actions, select **Release package → Run workflow**, select `main`, choose mode `publish`, and enter the exact package version in the `version` input.
+4. Wait for the checks and package smoke tests to pass, then approve the `npm-publish` deployment if required.
+5. Verify the registry tarball and `pi install npm:steermate@<version>` in an isolated environment before announcing the release.
+
+The publish job downloads the already validated artifact and checks its SHA-256 before publishing that exact tarball; it does not rebuild. It uses a GitHub-hosted runner, Node.js 22.19.0, npm CLI 11.x (trusted publishing requires 11.5.1 or newer), and job-scoped `id-token: write`. npm obtains short-lived OIDC credentials automatically. There is no `NODE_AUTH_TOKEN`, npm secret, or interactive login in CI. Provenance requires the source repository and package to be public.
+
+After the first successful OIDC publication, consider selecting **Require two-factor authentication and disallow tokens** in npm's publishing-access settings and revoking any obsolete bootstrap tokens. The environment and npm trust configuration are external controls; a local build cannot verify them.
 
 ## Reproducibility
 

@@ -307,7 +307,7 @@ Run the daemon directly with `node <daemon-entry>` when debugging or when automa
 - Browser transport, pairing/authentication, per-session authorization, event replay, snapshot synchronization, and the interactive React web UI are implemented.
 - Remote prompt/steer/follow-up/abort behavior is mock- and socket-integration-tested. Real live-model delivery was not exercised because CI and the smoke environment do not require model credentials.
 - Browser authentication uses HttpOnly SameSite cookies and server-side opaque sessions. Long-lived credentials are not stored in local storage.
-- The npm name `steermate` returned 404 from the registry on 2026-12-07, so it appeared unclaimed. Availability must be rechecked immediately before release.
+- The npm package is published as `steermate@0.1.0`. Future publications use the manual release workflow's explicitly selected publish mode, exact-version confirmation, validated artifact, and protected `npm-publish` environment with npm OIDC trusted publishing. This CI publishing path requires verification during the next authorized release.
 - Package version `0.1.0` is set in the private root manifest and copied into the generated release manifest. Internal workspace package versions are not the published version.
 - Installed path resolution uses the running module URL, never `process.cwd()`: the daemon entry resolves next to the extension bundle or the development daemon build, and the web root resolves to `dist/web` next to the bundled daemon or `packages/web/dist` in development.
 - The package version is read from `../package.json` relative to the running module. Development builds and the release bundle both satisfy that layout.
