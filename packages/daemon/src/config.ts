@@ -5,6 +5,7 @@ import {
   loadBrowserConfig,
   resolveBrowserConfig,
   type BrowserConfig,
+  type BrowserConfigDiscovery,
 } from "./browser/config.js";
 import { DEFAULT_LOG_MAX_BYTES, LOG_LEVELS, parseLogLevel, type LogLevel } from "./logger.js";
 
@@ -121,7 +122,10 @@ export function resolveDaemonConfig(overrides: DaemonConfigOverrides = {}): Daem
   return config;
 }
 
-export function loadDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
+export function loadDaemonConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  discovery: BrowserConfigDiscovery = {},
+): DaemonConfig {
   let logLevel: LogLevel;
 
   try {
@@ -170,7 +174,7 @@ export function loadDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonCo
       env.STEERMATE_IDLE_SHUTDOWN_MS,
       "STEERMATE_IDLE_SHUTDOWN_MS",
     ),
-    browser: loadBrowserConfig(env),
+    browser: loadBrowserConfig(env, discovery),
   });
 }
 

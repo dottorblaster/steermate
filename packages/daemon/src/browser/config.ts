@@ -1,6 +1,11 @@
+import { isIP } from "node:net";
+import type { NetworkInterfaceInfo } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
 import { ProtocolError } from "@steermate/protocol";
+
+import { resolveExposeMode } from "./configFile.js";
+import { discoverLanExposure } from "./expose.js";
 
 export const DEFAULT_HTTP_HOST = "127.0.0.1";
 export const DEFAULT_HTTP_PORT = 7420;
@@ -26,12 +31,21 @@ export const DEFAULT_MAX_COMMANDS_PER_SECOND = 5;
 export const DEFAULT_MAX_COMMAND_BURST = 10;
 export const DEFAULT_SNAPSHOT_TIMEOUT_MS = 4_000;
 
+export interface BrowserConfigDiscovery {
+  interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+  hostname?: string;
+  tailscaleDnsName?: string | null;
+}
+
 export interface BrowserConfig {
   enabled: boolean;
   host: string;
+  bindHosts: string[];
   port: number;
   publicOrigin?: string;
   allowedOrigins: string[];
+  allowedHosts: string[];
+  exposeLan: boolean;
   allowMissingOrigin: boolean;
   allowRemote: boolean;
   webRoot?: string;
@@ -62,8 +76,11 @@ export interface BrowserConfig {
 export const DEFAULT_BROWSER_CONFIG: BrowserConfig = {
   enabled: true,
   host: DEFAULT_HTTP_HOST,
+  bindHosts: [],
   port: DEFAULT_HTTP_PORT,
   allowedOrigins: [],
+  allowedHosts: [],
+  exposeLan: false,
   allowMissingOrigin: false,
   allowRemote: false,
   secureCookies: false,
@@ -101,24 +118,29 @@ export function resolveBrowserConfig(overrides: Partial<BrowserConfig> = {}): Br
   }
 
   const host = overrides.host ?? DEFAULT_BROWSER_CONFIG.host;
+  assertBindHost(host, "Browser host");
+  const bindHosts = uniqueStrings([host, ...(overrides.bindHosts ?? [])]);
 
-  if (host.length === 0 || host.includes("/") || host.includes("://")) {
-    throw new ProtocolError("invalid_configuration", "Browser host must be a host name or address");
+  for (const bindHost of bindHosts) {
+    assertBindHost(bindHost, "Browser bind host");
   }
 
+  const allowedHosts = normalizeAllowedHosts(overrides.allowedHosts ?? []);
+  const exposeLan = overrides.exposeLan ?? DEFAULT_BROWSER_CONFIG.exposeLan;
   const port = overrides.port ?? DEFAULT_BROWSER_CONFIG.port;
   assertIntegerInRange(port, 0, 65_535, "port");
 
   const allowRemote = overrides.allowRemote ?? DEFAULT_BROWSER_CONFIG.allowRemote;
+  const hasRemoteBind = bindHosts.some((bindHost) => !isLoopbackHost(bindHost));
 
-  if (!isLoopbackHost(host) && !allowRemote) {
+  if (hasRemoteBind && !allowRemote) {
     throw new ProtocolError(
       "invalid_configuration",
       "Non-loopback browser binding requires allowRemote",
     );
   }
 
-  if (!isLoopbackHost(host) && !publicOrigin && allowedOrigins.length === 0) {
+  if (hasRemoteBind && !publicOrigin && allowedOrigins.length === 0 && !exposeLan) {
     throw new ProtocolError(
       "invalid_configuration",
       "Non-loopback browser binding requires publicOrigin or allowedOrigins",
@@ -143,9 +165,12 @@ export function resolveBrowserConfig(overrides: Partial<BrowserConfig> = {}): Br
     ...DEFAULT_BROWSER_CONFIG,
     ...overrides,
     host,
+    bindHosts,
     port,
     publicOrigin,
     allowedOrigins: allowedOrigins.filter((origin): origin is string => origin !== undefined),
+    allowedHosts,
+    exposeLan,
     allowRemote,
     webRoot: webRoot === undefined ? undefined : resolve(webRoot),
     secureCookies,
@@ -183,23 +208,47 @@ export function resolveBrowserConfig(overrides: Partial<BrowserConfig> = {}): Br
   return config;
 }
 
-export function loadBrowserConfig(env: NodeJS.ProcessEnv = process.env): BrowserConfig {
+export function loadBrowserConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  discovery: BrowserConfigDiscovery = {},
+): BrowserConfig {
+  const host = nonEmpty(env.STEERMATE_HTTP_HOST);
+  const port = parseInteger(env.STEERMATE_HTTP_PORT, DEFAULT_HTTP_PORT, "STEERMATE_HTTP_PORT", 0);
+  const exposeLan = resolveExposeMode(env) === "lan";
+  const allowRemoteEnv = parseBoolean(
+    env.STEERMATE_HTTP_ALLOW_REMOTE,
+    false,
+    "STEERMATE_HTTP_ALLOW_REMOTE",
+  );
+  const useExposureHosts =
+    exposeLan || (allowRemoteEnv && isWildcardHost(host ?? DEFAULT_HTTP_HOST));
+  const exposure = useExposureHosts
+    ? discoverLanExposure({
+        interfaces: discovery.interfaces,
+        hostname: discovery.hostname,
+        tailscaleDnsName: discovery.tailscaleDnsName,
+        port,
+      })
+    : undefined;
+
   return resolveBrowserConfig({
     enabled: parseBoolean(env.STEERMATE_HTTP_ENABLED, true, "STEERMATE_HTTP_ENABLED"),
-    host: nonEmpty(env.STEERMATE_HTTP_HOST),
-    port: parseInteger(env.STEERMATE_HTTP_PORT, DEFAULT_HTTP_PORT, "STEERMATE_HTTP_PORT", 0),
+    host,
+    bindHosts: exposeLan ? exposure?.addresses : undefined,
+    port,
     publicOrigin: nonEmpty(env.STEERMATE_PUBLIC_ORIGIN),
-    allowedOrigins: splitList(env.STEERMATE_ALLOWED_ORIGINS),
+    allowedOrigins: [
+      ...splitList(env.STEERMATE_ALLOWED_ORIGINS),
+      ...(exposure?.allowedOrigins ?? []),
+    ],
+    allowedHosts: [...splitList(env.STEERMATE_ALLOWED_HOSTS), ...(exposure?.allowedHosts ?? [])],
+    exposeLan,
     allowMissingOrigin: parseBoolean(
       env.STEERMATE_ALLOW_MISSING_ORIGIN,
       false,
       "STEERMATE_ALLOW_MISSING_ORIGIN",
     ),
-    allowRemote: parseBoolean(
-      env.STEERMATE_HTTP_ALLOW_REMOTE,
-      false,
-      "STEERMATE_HTTP_ALLOW_REMOTE",
-    ),
+    allowRemote: exposeLan ? true : allowRemoteEnv,
     webRoot: nonEmpty(env.STEERMATE_WEB_ROOT),
     secureCookies:
       env.STEERMATE_SECURE_COOKIES === undefined
@@ -358,4 +407,54 @@ function assertIntegerInRange(value: number, minimum: number, maximum: number, n
 
 function nonEmpty(value: string | undefined): string | undefined {
   return value !== undefined && value.length > 0 ? value : undefined;
+}
+
+function assertBindHost(host: string, name: string): void {
+  if (host.length === 0 || /[\s/\\]/.test(host) || host.includes("://")) {
+    throw new ProtocolError("invalid_configuration", `${name} must be a host name or address`);
+  }
+}
+
+function isWildcardHost(host: string): boolean {
+  const normalized = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  return normalized === "0.0.0.0" || normalized === "::" || normalized === "0:0:0:0:0:0:0:0";
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return [...new Set(values)];
+}
+
+function normalizeAllowedHosts(values: string[]): string[] {
+  const hosts = new Set<string>();
+
+  for (const value of values) {
+    const normalized = value
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "");
+
+    if (normalized.length === 0) {
+      continue;
+    }
+
+    if (
+      isIP(normalized) === 0 &&
+      !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(
+        normalized,
+      )
+    ) {
+      throw new ProtocolError(
+        "invalid_configuration",
+        "allowedHosts must contain valid host names or addresses",
+      );
+    }
+
+    hosts.add(normalized);
+  }
+
+  return [...hosts];
 }

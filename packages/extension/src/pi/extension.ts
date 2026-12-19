@@ -39,6 +39,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import {
+  describeBrowserUrls,
+  setSteermateExposeMode,
+  type ExposeMode,
+} from "@steermate/daemon/browser";
+
+import {
   DaemonSupervisor,
   type DaemonSupervisorOptions,
   type DaemonSupervisorStatus,
@@ -713,6 +719,18 @@ export class SteermatePiExtension {
     this.updateStatusIndicator();
   }
 
+  private async setExposeMode(mode: ExposeMode): Promise<void> {
+    if (process.env.STEERMATE_EXPOSE?.trim()) {
+      throw new ProtocolError(
+        "invalid_configuration",
+        "STEERMATE_EXPOSE overrides the configuration file. Unset it to change exposure with /steermate expose.",
+      );
+    }
+
+    setSteermateExposeMode(process.env, mode);
+    await this.restartDaemon();
+  }
+
   private async restartDaemon(): Promise<void> {
     const active = this.active;
     const supervisor = this.ensureSupervisor();
@@ -754,10 +772,14 @@ export class SteermatePiExtension {
       `Expires at: ${new Date(grant.expiresAt).toISOString()}`,
       `Capabilities: ${grant.capabilities.join(", ")}`,
     ];
-    const browserUrl = formatBrowserUrl(supervisor.status.daemon?.browser);
+    const urls = browserUrls(supervisor.status.daemon?.browser);
 
-    if (browserUrl) {
-      lines.push(`Open: ${browserUrl}`);
+    if (urls[0]) {
+      lines.push(`Open: ${urls[0]}`);
+    }
+
+    if (urls.length > 1) {
+      lines.push(`Also: ${urls.slice(1).join(", ")}`);
     }
 
     if (!this.shared) {
@@ -983,12 +1005,32 @@ export class SteermatePiExtension {
           );
           break;
         }
+        case "expose": {
+          const mode = parseExposeCommand(params);
+
+          if (!mode) {
+            ctx.ui.notify("Usage: /steermate expose [lan|off]", "warning");
+            break;
+          }
+
+          await this.setExposeMode(mode);
+
+          const urls = browserUrls(this.supervisor?.status.daemon?.browser);
+          const summary = urls.length > 0 ? urls.join(", ") : "unavailable";
+          const message =
+            mode === "lan"
+              ? `Steermate exposed on local and tailnet interfaces over plaintext HTTP. Browser: ${summary}. Browser sessions must pair again.`
+              : `Steermate loopback exposure restored. Browser: ${summary}. Browser sessions must pair again.`;
+
+          ctx.ui.notify(message, "info");
+          break;
+        }
         case "status":
           ctx.ui.notify(this.statusText(), "info");
           break;
         default:
           ctx.ui.notify(
-            "Usage: /steermate [enable|disable|status|share|unshare|pair|restart]",
+            "Usage: /steermate [enable|disable|status|share|unshare|pair|expose|restart]",
             "warning",
           );
       }
@@ -1009,6 +1051,8 @@ export class SteermatePiExtension {
     const active = this.active;
     const supervisor = this.supervisor;
     const status = supervisor?.status;
+    const binding = status?.daemon?.browser;
+    const urls = browserUrls(binding);
     const lines = [
       `Steermate: ${this.enabled ? "enabled" : "disabled"}`,
       `Connection: ${status?.state ?? "not started"}`,
@@ -1018,7 +1062,11 @@ export class SteermatePiExtension {
           : "unavailable"
       }`,
       `Versions: extension ${status?.extensionVersion ?? "unknown"}, daemon ${status?.daemon?.packageVersion ?? "unknown"}`,
-      `Browser: ${formatBrowserBinding(status?.daemon?.browser)}`,
+      `Browser: ${formatBrowserBinding(binding)}`,
+      ...(urls.length > 0 ? [`Browser URLs: ${urls.join(", ")}`] : []),
+      ...(urls.some(isNonLoopbackUrl)
+        ? ["Exposure: reachable beyond loopback over plaintext HTTP"]
+        : []),
       `Session: ${active ? `${active.session.sessionId} (generation ${active.session.generation})` : "none"}`,
       `Sharing: ${this.shared ? "shared" : "not shared"}${this.shared ? `, control ${this.control ? "on" : "off"}` : ""}`,
     ];
@@ -1080,17 +1128,49 @@ function formatBrowserBinding(binding: BrowserBinding | undefined): string {
     : `${address} (public ${binding.publicOrigin})`;
 }
 
-function formatBrowserUrl(binding: BrowserBinding | undefined): string | undefined {
+function browserUrls(binding: BrowserBinding | undefined): string[] {
   if (!binding) {
+    return [];
+  }
+
+  try {
+    return describeBrowserUrls({
+      env: process.env,
+      host: binding.host,
+      port: binding.port,
+      publicOrigin: binding.publicOrigin,
+    });
+  } catch {
+    const host = binding.host.includes(":") ? `[${binding.host}]` : binding.host;
+    return [binding.publicOrigin ?? `http://${host}:${binding.port}`];
+  }
+}
+
+function isNonLoopbackUrl(value: string): boolean {
+  try {
+    const hostname = new URL(value).hostname.replace(/^\[|\]$/g, "");
+    return hostname !== "localhost" && hostname !== "::1" && !hostname.startsWith("127.");
+  } catch {
+    return false;
+  }
+}
+
+function parseExposeCommand(args: string[]): ExposeMode | undefined {
+  if (args.length !== 1) {
     return undefined;
   }
 
-  if (binding.publicOrigin) {
-    return binding.publicOrigin;
+  const action = args[0]?.toLowerCase();
+
+  if (action === "lan") {
+    return "lan";
   }
 
-  const host = binding.host.includes(":") ? `[${binding.host}]` : binding.host;
-  return `http://${host}:${binding.port}`;
+  if (action === "off" || action === "loopback") {
+    return "loopback";
+  }
+
+  return undefined;
 }
 
 function parsePairingCapabilities(args: string[]): BrowserCapability[] | undefined {

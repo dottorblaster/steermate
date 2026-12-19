@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
 import {
@@ -70,7 +70,8 @@ export class BrowserServer {
   private readonly logger: Logger;
   private readonly webRoot: string;
   private readonly security: RequestSecurity;
-  private readonly httpServer;
+  private readonly bindHosts: string[];
+  private readonly httpServers: Server[];
   private readonly wsServer: WebSocketServer;
   private readonly connections = new Map<string, BrowserConnection>();
   private readonly connectionsByToken = new Map<string, Set<BrowserConnection>>();
@@ -81,6 +82,7 @@ export class BrowserServer {
   private started = false;
   private closing = false;
   private addressValue: BrowserAddress | undefined;
+  private addressesValue: BrowserAddress[] = [];
 
   constructor(options: BrowserServerOptions) {
     this.options = options;
@@ -105,15 +107,9 @@ export class BrowserServer {
       windowMs: options.config.authAttemptWindowMs,
       now: options.now,
     });
-    this.httpServer = createServer((request, response) => {
-      void this.handleHttpRequest(request, response);
-    });
-    this.httpServer.requestTimeout = options.config.requestTimeoutMs;
-    this.httpServer.headersTimeout = Math.min(5_000, options.config.requestTimeoutMs);
-    this.httpServer.keepAliveTimeout = 5_000;
-    this.httpServer.on("clientError", (_error, socket) => {
-      safeHttpError(socket, 400, "Bad Request");
-    });
+    this.bindHosts =
+      options.config.bindHosts.length > 0 ? options.config.bindHosts : [options.config.host];
+    this.httpServers = this.bindHosts.map(() => this.createHttpServer(options.config));
     this.wsServer = new WebSocketServer({
       noServer: true,
       maxPayload: options.config.maxMessageBytes,
@@ -122,9 +118,6 @@ export class BrowserServer {
     });
     this.wsServer.on("error", (error) => {
       this.logger.error("browser.websocket_server_error", { reason: String(error) });
-    });
-    this.httpServer.on("upgrade", (request, socket, head) => {
-      this.handleUpgrade(request, socket, head);
     });
     this.auth.onRevoked((tokenHash, reason) => {
       for (const connection of [...(this.connectionsByToken.get(tokenHash) ?? [])]) {
@@ -136,6 +129,10 @@ export class BrowserServer {
 
   get address(): BrowserAddress | undefined {
     return this.addressValue;
+  }
+
+  get addresses(): BrowserAddress[] {
+    return [...this.addressesValue];
   }
 
   get connectionCount(): number {
@@ -216,43 +213,55 @@ export class BrowserServer {
       throw new ProtocolError("connection_closed", "Browser server is closed");
     }
 
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => {
-        this.httpServer.off("listening", onListening);
-        reject(
-          new ProtocolError("daemon_start_failed", "Failed to bind the browser HTTP server", {
-            cause: error,
-          }),
-        );
-      };
+    const boundAddresses: BrowserAddress[] = [];
+    let actualPort = this.config.port;
 
-      const onListening = (): void => {
-        this.httpServer.off("error", onError);
-        resolve();
-      };
+    for (let index = 0; index < this.httpServers.length; index += 1) {
+      const server = this.httpServers[index];
+      const host = this.bindHosts[index];
 
-      this.httpServer.once("error", onError);
-      this.httpServer.once("listening", onListening);
-      this.httpServer.listen(this.config.port, this.config.host);
-    });
+      if (!server || host === undefined) {
+        continue;
+      }
 
-    this.httpServer.on("error", (error) => {
-      this.logger.error("browser.http_server_error", { reason: String(error) });
-    });
+      try {
+        await listenHttpServer(server, actualPort, host);
+      } catch (error) {
+        await this.closeListeningHttpServers();
+        throw new ProtocolError("daemon_start_failed", "Failed to bind the browser HTTP server", {
+          cause: error,
+        });
+      }
 
-    const address = this.httpServer.address();
+      server.on("error", (error) => {
+        this.logger.error("browser.http_server_error", { reason: String(error) });
+      });
 
-    if (!address || typeof address === "string") {
-      await this.close();
-      throw new ProtocolError("daemon_start_failed", "Browser HTTP server has no TCP address");
+      const address = server.address();
+
+      if (!address || typeof address === "string") {
+        await this.closeListeningHttpServers();
+        throw new ProtocolError("daemon_start_failed", "Browser HTTP server has no TCP address");
+      }
+
+      actualPort = address.port;
+      boundAddresses.push({
+        host: address.address,
+        port: address.port,
+        url: this.originForAddress(address.address, address.port),
+      });
     }
 
-    this.security.setActualPort(address.port);
-    this.addressValue = {
-      host: address.address,
-      port: address.port,
-      url: this.originForAddress(address.address, address.port),
-    };
+    const primary = boundAddresses[0];
+
+    if (!primary) {
+      await this.closeListeningHttpServers();
+      throw new ProtocolError("daemon_start_failed", "Browser HTTP server has no bind address");
+    }
+
+    this.security.setActualPort(primary.port);
+    this.addressesValue = boundAddresses;
+    this.addressValue = primary;
     this.started = true;
     this.authSweepTimer = setInterval(
       () => {
@@ -269,7 +278,8 @@ export class BrowserServer {
     this.pingTimer.unref();
     this.logger.info("browser.started", {
       host: this.config.host,
-      port: address.port,
+      hosts: this.bindHosts.join(","),
+      port: primary.port,
       publicOrigin: this.config.publicOrigin ?? null,
       webRoot: this.webRoot,
     });
@@ -302,13 +312,46 @@ export class BrowserServer {
     this.broker.clear();
     this.auth.revokeAll("revoked");
     await closeWebSocketServer(this.wsServer);
-    await closeHttpServer(this.httpServer, Math.max(500, this.config.requestTimeoutMs));
+    await Promise.all(
+      this.httpServers.map((server) =>
+        closeHttpServer(server, Math.max(500, this.config.requestTimeoutMs)),
+      ),
+    );
     this.connections.clear();
     this.connectionsByToken.clear();
     this.subscriptions.clear();
     this.started = false;
     this.addressValue = undefined;
+    this.addressesValue = [];
     this.logger.info("browser.stopped", {});
+  }
+
+  private createHttpServer(config: BrowserConfig): Server {
+    const server = createServer((request, response) => {
+      void this.handleHttpRequest(request, response);
+    });
+    server.requestTimeout = config.requestTimeoutMs;
+    server.headersTimeout = Math.min(5_000, config.requestTimeoutMs);
+    server.keepAliveTimeout = 5_000;
+    server.on("clientError", (_error, socket) => {
+      safeHttpError(socket, 400, "Bad Request");
+    });
+    server.on("upgrade", (request, socket, head) => {
+      this.handleUpgrade(request, socket, head);
+    });
+    return server;
+  }
+
+  private async closeListeningHttpServers(): Promise<void> {
+    await Promise.all(
+      this.httpServers.map(async (server) => {
+        if (!server.listening) {
+          return;
+        }
+
+        await closeHttpServer(server, Math.max(500, this.config.requestTimeoutMs));
+      }),
+    );
   }
 
   private async handleHttpRequest(
@@ -1099,10 +1142,25 @@ function closeWebSocketServer(server: WebSocketServer): Promise<void> {
   });
 }
 
-function closeHttpServer(
-  server: ReturnType<typeof createServer>,
-  timeoutMs: number,
-): Promise<void> {
+function listenHttpServer(server: Server, port: number, host: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, host);
+  });
+}
+
+function closeHttpServer(server: Server, timeoutMs: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       server.closeAllConnections?.();

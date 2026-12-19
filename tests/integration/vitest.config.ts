@@ -11,6 +11,9 @@ export default defineConfig({
       "@steermate/daemon/runtime": fileURLToPath(
         new URL("../../packages/daemon/src/runtime/index.ts", import.meta.url),
       ),
+      "@steermate/daemon/browser": fileURLToPath(
+        new URL("../../packages/daemon/src/browser/index.ts", import.meta.url),
+      ),
       "@steermate/daemon": fileURLToPath(
         new URL("../../packages/daemon/src/index.ts", import.meta.url),
       ),

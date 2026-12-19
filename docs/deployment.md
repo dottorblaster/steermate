@@ -68,6 +68,25 @@ Expected response: `{"ok":true}`. Then open the same origin in a browser and pai
 
 If the tailnet hostname changes, update `STEERMATE_PUBLIC_ORIGIN` and run `/steermate restart`. A stale public origin causes Origin or cookie failures even though the daemon itself is healthy.
 
+## Trusted local networks (expose lan)
+
+When Tailscale Serve is not available and every device on the local network is trusted, opt into exposed mode from Pi:
+
+```text
+/steermate expose lan
+/steermate status
+```
+
+The daemon enumerates private LAN and tailnet interface addresses at startup and binds one listener per address alongside loopback. It allows the machine hostname, `<hostname>.local`, the Tailscale MagicDNS name when the `tailscale` CLI is present, and any `STEERMATE_ALLOWED_HOSTS` entries. Host and Origin validation remain enforced; unknown hosts are rejected.
+
+Exposed mode serves plaintext HTTP, so pairing codes and browser cookies are only protected by the network path. Use it only on networks you control, and prefer Tailscale Serve or an SSH tunnel for anything remote. Revert with:
+
+```text
+/steermate expose off
+```
+
+The toggle is stored in `~/.config/steermate/config.json` (or `$XDG_CONFIG_HOME/steermate/config.json`, mode `0600`); `STEERMATE_EXPOSE=lan|loopback` overrides the file. Apply the change with `/steermate restart`, which invalidates browser sessions.
+
 ## Security boundaries
 
 - Tailscale authenticates devices on the tailnet, but it does not replace Steermate pairing. Every browser still needs a single-use code and a browser session.
@@ -82,7 +101,7 @@ If the tailnet hostname changes, update `STEERMATE_PUBLIC_ORIGIN` and run `/stee
 ## Firewall and network
 
 - Keep inbound port 7420 closed at the host and network firewall. Tailscale Serve reaches it over loopback.
-- Do not publish 7420 on a LAN interface. `STEERMATE_HTTP_ALLOW_REMOTE` is intended only for an explicitly configured trusted proxy deployment, not for the recommended setup.
+- Leave port 7420 unpublished on LAN interfaces for the default and Tailscale Serve setups. `STEERMATE_HTTP_ALLOW_REMOTE` is intended only for an explicitly configured trusted proxy deployment; use `/steermate expose lan` only on trusted networks and revert it afterwards.
 - Do not enable Funnel or a public reverse proxy as part of the default installation.
 - Do not run the daemon as root. Runtime directories, sockets, and locks are per-user and validated for ownership and permissions.
 

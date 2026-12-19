@@ -163,6 +163,7 @@ async function bundleRuntime() {
     "@steermate/protocol/version": sourcePath("packages/protocol/src/version.ts"),
     "@steermate/daemon": sourcePath("packages/daemon/src/index.ts"),
     "@steermate/daemon/runtime": sourcePath("packages/daemon/src/runtime/index.ts"),
+    "@steermate/daemon/browser": sourcePath("packages/daemon/src/browser/index.ts"),
     "@steermate/extension": sourcePath("packages/extension/src/index.ts"),
   };
   const common = {

@@ -6,6 +6,7 @@
     "baseUrl": "../..",
     "paths": {
       "@steermate/daemon/runtime": ["packages/daemon/src/runtime/index.ts"],
+      "@steermate/daemon/browser": ["packages/daemon/src/browser/index.ts"],
       "@steermate/protocol": ["packages/protocol/src/index.ts"],
       "@steermate/daemon": ["packages/daemon/src/index.ts"],
       "@steermate/extension": ["packages/extension/src/index.ts"]

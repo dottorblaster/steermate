@@ -30,7 +30,8 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 
 ## Secure defaults
 
-- Bind HTTP and WebSocket listeners to loopback only by default.
+- Bind HTTP and WebSocket listeners to loopback only by default. Non-loopback binding requires an explicit opt-in: `allowRemote` with a public origin or origin allowlist, `/steermate expose lan`, or an explicitly stored `expose` mode in the user configuration file. The configuration file must be a regular file owned by the current user without group or other permissions, and symlinks are rejected.
+- Exposed mode binds concrete private LAN and tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, ULA) interface addresses rather than wildcard sockets, skips container and bridge interfaces, and keeps Host and Origin validation strict. Allowed names are enumerated from the machine hostname, `<hostname>.local`, the Tailscale MagicDNS name when the CLI is available, and `STEERMATE_ALLOWED_HOSTS`; hostnames are never accepted because they resolve to a local address at request time, which would reopen DNS rebinding and cross-site WebSocket hijacking. Exposed HTTP is plaintext and does not mark cookies `Secure` unless an HTTPS public origin is configured.
 - Sharing is explicit opt-in per session. Installing the package never enables sharing.
 - No public internet exposure by default.
 - No anonymous access to session metadata, events, or commands.
@@ -61,7 +62,8 @@ Steermate controls a coding agent that may read files, modify repositories, and 
 
 ## Browser HTTP and WebSocket security
 
-- The browser listener defaults to `127.0.0.1:7420`. It does not bind non-loopback addresses unless `allowRemote` and an explicit public origin or origin allowlist are configured.
+- The browser listener defaults to `127.0.0.1:7420`. It does not bind non-loopback addresses unless `allowRemote` and an explicit public origin or origin allowlist are configured, or exposed mode is enabled through the configuration file or `STEERMATE_EXPOSE=lan`.
+- Host headers are always validated against the loopback hosts, bound addresses, and enumerated hostnames, including when remote binding is enabled. A trailing dot on a fully qualified Host header is normalized; wildcard resolution of arbitrary hostnames is never performed.
 - Host headers are validated against the loopback/configured hosts. Origin is required on pairing, logout, and WebSocket upgrades. Missing Origin is rejected by default; the test-only relaxation is explicit.
 - `X-Forwarded-Proto`, `X-Forwarded-Host`, and similar proxy headers are not trusted. HTTPS termination must be declared through `publicOrigin`; secure cookies are forced for HTTPS public origins.
 - Authentication is mandatory even for localhost. Static assets contain no session data. `/healthz` contains only a liveness boolean.

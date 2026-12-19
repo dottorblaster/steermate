@@ -38,7 +38,7 @@ export class RequestSecurity {
       throw new ProtocolError("invalid_host", "Invalid Host header");
     }
 
-    if (!this.config.allowRemote && !this.allowedHosts.has(normalized)) {
+    if (!this.allowedHosts.has(normalized)) {
       throw new ProtocolError("invalid_host", "Host is not allowed");
     }
 
@@ -109,10 +109,17 @@ export class RequestSecurity {
   private rebuildAllowedHosts(): void {
     this.allowedHosts.clear();
     const port = this.actualPort;
-    addHost(this.allowedHosts, this.config.host, port);
-    addHost(this.allowedHosts, "127.0.0.1", port);
-    addHost(this.allowedHosts, "localhost", port);
-    addHost(this.allowedHosts, "::1", port);
+
+    for (const host of [
+      this.config.host,
+      ...this.config.bindHosts,
+      ...this.config.allowedHosts,
+      "127.0.0.1",
+      "localhost",
+      "::1",
+    ]) {
+      addHost(this.allowedHosts, host, port);
+    }
 
     if (this.config.publicOrigin) {
       const url = new URL(this.config.publicOrigin);
@@ -198,7 +205,8 @@ function normalizeHostname(hostname: string): string {
   return hostname
     .trim()
     .toLowerCase()
-    .replace(/^\[|\]$/g, "");
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
 }
 
 function defaultPort(protocol: string): string {

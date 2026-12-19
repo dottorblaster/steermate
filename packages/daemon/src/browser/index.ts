@@ -1,5 +1,7 @@
 export * from "./auth.js";
 export * from "./config.js";
+export * from "./configFile.js";
+export * from "./expose.js";
 export * from "./eventBroker.js";
 export * from "./rateLimit.js";
 export * from "./security.js";

@@ -4,6 +4,10 @@ Steermate follows [Semantic Versioning](https://semver.org/). The npm package ve
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in LAN and tailnet exposure through `/steermate expose lan|off`, persisted in a private per-user configuration file (`STEERMATE_CONFIG_PATH` or XDG config). Exposed mode binds concrete private LAN and tailnet interface addresses, allows machine hostnames, `.local`, Tailscale MagicDNS, and `STEERMATE_ALLOWED_HOSTS` entries, and keeps Host and Origin validation strict.
+
 ### Changed
 
 - Added opt-in CI publication through npm trusted publishing and the protected `npm-publish` environment, with exact-version confirmation and validated-artifact checksum verification. Manual release builds still default to build-only.

@@ -22,7 +22,7 @@ The npm package is [published as `steermate`](https://www.npmjs.com/package/stee
 - Use separate read-only and control capabilities, with immediate sharing revocation.
 - Recover from reconnects, replay gaps, daemon restarts, and authentication expiry without replaying state-changing commands.
 - Use a desktop two-pane layout or a mobile list/detail flow with light, dark, and system themes.
-- Self-host on loopback, optionally behind a private Tailscale Serve endpoint.
+- Self-host on loopback, optionally behind a private Tailscale Serve endpoint, or opt into plaintext LAN/tailnet exposure with `/steermate expose lan`.
 
 ## Installation
 
@@ -99,6 +99,8 @@ Disabling the extension with `/steermate disable` stops the daemon connection an
 
 The per-user daemon reads its `STEERMATE_*` environment only at startup. After changing configuration, run `/steermate restart` from Pi.
 
+Exposure changes persist in the per-user configuration file (`$XDG_CONFIG_HOME/steermate/config.json`, defaulting to `~/.config/steermate/config.json`, mode `0600`). `/steermate expose lan` writes `{"expose":"lan"}` and restarts the daemon; `/steermate expose off` restores loopback. `STEERMATE_EXPOSE` overrides the file when set, and `/steermate expose` refuses to edit the file while that override is active.
+
 ## Browser access
 
 The daemon listens on `127.0.0.1:7420` by default. The web application is served from the installed package; it never needs Vite or a development server.
@@ -112,6 +114,8 @@ The daemon listens on `127.0.0.1:7420` by default. The web application is served
 For frontend development, `pnpm dev` proxies `/api` and `/ws` to `http://127.0.0.1:7420`. Set `STEERMATE_DEV_TARGET` to use another daemon origin. Production remains same-origin.
 
 Non-loopback binding is disabled unless explicitly configured. For remote access, keep the daemon on loopback behind an authenticated TLS proxy such as Tailscale Serve and set `STEERMATE_PUBLIC_ORIGIN` to the external HTTPS origin. See [docs/deployment.md](./docs/deployment.md).
+
+For trusted local networks, `/steermate expose lan` binds one listener per private LAN and tailnet interface address alongside loopback. It allows the machine hostname, `<hostname>.local`, the Tailscale MagicDNS name when the `tailscale` CLI is available, and any extra `STEERMATE_ALLOWED_HOSTS` entries in Host and Origin validation. Host validation stays enforced. The transport is plaintext HTTP, so pairing codes and session cookies are only protected by the network itself; prefer Tailscale Serve for anything remote.
 
 ## Configuration
 
@@ -138,6 +142,9 @@ All variables are read by the daemon at startup. Paths must be absolute; `webRoo
 | `STEERMATE_HTTP_ALLOW_REMOTE`           | `false`                      | Explicit non-loopback binding       |
 | `STEERMATE_PUBLIC_ORIGIN`               | unset                        | External HTTPS origin               |
 | `STEERMATE_ALLOWED_ORIGINS`             | unset                        | Comma-separated origin allowlist    |
+| `STEERMATE_ALLOWED_HOSTS`               | unset                        | Comma-separated extra allowed hosts |
+| `STEERMATE_EXPOSE`                      | from config file             | `lan` or `loopback`; overrides file |
+| `STEERMATE_CONFIG_PATH`                 | XDG or `~/.config`           | Explicit configuration file path    |
 | `STEERMATE_ALLOW_MISSING_ORIGIN`        | `false`                      | Test-only Origin relaxation         |
 | `STEERMATE_SECURE_COOKIES`              | derived from origin          | Secure cookie flag                  |
 | `STEERMATE_WEB_ROOT`                    | installed web assets         | Static asset directory override     |
@@ -165,6 +172,8 @@ The daemon does not trust `X-Forwarded-*` headers. HTTPS termination must be dec
 | `/steermate pair`           | Create a read/control browser pairing code                             |
 | `/steermate pair read-only` | Create a read-only browser pairing code                                |
 | `/steermate status`         | Show connection, versions, browser binding, session, and sharing state |
+| `/steermate expose lan`     | Persist LAN/tailnet exposure and restart the daemon                    |
+| `/steermate expose off`     | Restore loopback-only binding and restart the daemon                   |
 | `/steermate restart`        | Replace the per-user daemon and restore the current registration       |
 
 ## Troubleshooting

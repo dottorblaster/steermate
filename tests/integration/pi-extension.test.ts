@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   Logger,
   SteermateDaemon,
+  readSteermateConfigFile,
   resolveDaemonConfig,
   type DaemonConfig,
   type DaemonConfigOverrides,
@@ -788,5 +790,113 @@ describe("Pi extension adapter", () => {
 
     await pi.invokeCommand("share");
     expect(pi.ui.notifications.at(-1)?.type).toBe("error");
+  });
+
+  it("validates the expose command arguments", async () => {
+    const pi = new MockPi();
+    createRuntime(pi, "/tmp/steermate-pi-extension-expose-usage-test");
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("expose");
+
+    expect(pi.ui.notifications.at(-1)).toMatchObject({
+      type: "warning",
+      message: "Usage: /steermate expose [lan|off]",
+    });
+  });
+
+  it("refuses exposure changes when STEERMATE_EXPOSE overrides the configuration", async () => {
+    const previousExpose = process.env.STEERMATE_EXPOSE;
+    process.env.STEERMATE_EXPOSE = "loopback";
+    cleanups.push(async () => {
+      if (previousExpose === undefined) {
+        delete process.env.STEERMATE_EXPOSE;
+      } else {
+        process.env.STEERMATE_EXPOSE = previousExpose;
+      }
+    });
+
+    const pi = new MockPi();
+    createRuntime(pi, "/tmp/steermate-pi-extension-expose-env-test");
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("expose lan");
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("error");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("STEERMATE_EXPOSE");
+  });
+
+  it("persists exposure mode and restarts the daemon from the native command", async () => {
+    const temp = await createTempSocket();
+    cleanups.push(() => rm(temp.dir, { recursive: true, force: true }));
+
+    const configPath = join(temp.dir, "steermate", "config.json");
+    const previousConfigPath = process.env.STEERMATE_CONFIG_PATH;
+    const previousExpose = process.env.STEERMATE_EXPOSE;
+    delete process.env.STEERMATE_EXPOSE;
+    process.env.STEERMATE_CONFIG_PATH = configPath;
+    cleanups.push(async () => {
+      if (previousConfigPath === undefined) {
+        delete process.env.STEERMATE_CONFIG_PATH;
+      } else {
+        process.env.STEERMATE_CONFIG_PATH = previousConfigPath;
+      }
+
+      if (previousExpose === undefined) {
+        delete process.env.STEERMATE_EXPOSE;
+      } else {
+        process.env.STEERMATE_EXPOSE = previousExpose;
+      }
+    });
+
+    const pi = new MockPi();
+    const runtime = createRuntime(pi, temp.dir, {
+      autoStart: true,
+      daemonEntryPoint: fakeDaemonEntry,
+      nodeExecutable: process.execPath,
+      startupTimeoutMs: 3_000,
+    });
+
+    await pi.emit("session_start", { reason: "startup" });
+    await pi.invokeCommand("expose lan");
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("info");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("Steermate exposed");
+    expect(readSteermateConfigFile(configPath)).toEqual({ expose: "lan" });
+
+    const exposedPid = runtime.getStatus().supervisor?.daemon?.pid;
+    cleanups.push(() => {
+      if (exposedPid === undefined) {
+        return;
+      }
+
+      try {
+        process.kill(exposedPid, "SIGKILL");
+      } catch {
+        // The daemon already exited.
+      }
+    });
+
+    await pi.invokeCommand("expose off");
+
+    expect(pi.ui.notifications.at(-1)?.type).toBe("info");
+    expect(pi.ui.notifications.at(-1)?.message).toContain("loopback exposure restored");
+    expect(readSteermateConfigFile(configPath)).toEqual({ expose: "loopback" });
+
+    const loopbackPid = runtime.getStatus().supervisor?.daemon?.pid;
+    cleanups.push(() => {
+      if (loopbackPid === undefined) {
+        return;
+      }
+
+      try {
+        process.kill(loopbackPid, "SIGKILL");
+      } catch {
+        // The daemon already exited.
+      }
+    });
+
+    expect(loopbackPid).toBeGreaterThan(0);
+    expect(loopbackPid).not.toBe(exposedPid);
   });
 });
