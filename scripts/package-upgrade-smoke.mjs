@@ -15,7 +15,7 @@ const releaseManifest = JSON.parse(
   await readFile(new URL("release-manifest.json", RELEASE_ROOT), "utf8"),
 );
 const TARBALL = new URL(`steermate-${releaseManifest.version}.tgz`, RELEASE_ROOT);
-const NEW_VERSION = "0.2.0";
+const NEW_VERSION = nextVersion(releaseManifest.version);
 const protocolVersion = parseProtocolVersion(releaseManifest.protocolVersion);
 
 function sleep(ms) {
@@ -596,6 +596,16 @@ async function startIncompatibleServer(socketPath) {
     server.listen(socketPath, resolve);
   });
   return server;
+}
+
+function nextVersion(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ""));
+
+  if (!match) {
+    throw new Error(`Invalid package version in release manifest: ${version}`);
+  }
+
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3]) + 1}`;
 }
 
 function parseProtocolVersion(value) {
