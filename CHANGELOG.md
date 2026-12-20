@@ -2,7 +2,7 @@
 
 Steermate follows [Semantic Versioning](https://semver.org/). The npm package version is independent of the Steermate IPC/browser protocol version.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
 
 ### Added
 
